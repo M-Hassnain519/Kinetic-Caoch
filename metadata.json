@@ -1,0 +1,6 @@
+{
+  "name": "Kinetic Coach",
+  "description": "Personal fitness coaching PWA with 8 independent strength and mobility goals, personalized assessments, adaptive multi-month plans, workout timers, and cloud sync.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,1154 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  ArrowLeft,
+  CalendarDays,
+  CheckCircle2,
+  ChevronDown,
+  Clock,
+  Lock,
+  Play,
+  Plus,
+  Trash2,
+} from 'lucide-react';
+import { useApp } from '../context/AppContext';
+import { getExerciseById } from '../data/exercises';
+import { ExerciseVisual } from '../components/ExerciseVisual';
+import { ExerciseDemoPlayer } from '../components/ExerciseDemoPlayer';
+import {
+  addDaysIso,
+  diffIsoDays,
+  getPlanDurationLabel,
+  getPlanTotalDays,
+  getProgramDayForSession,
+  getWeekDaySpan,
+  isLegacyPlan,
+} from '../lib/programDuration';
+import {
+  computePlanProgression,
+  getLocalTodayIso as getProgressionTodayIso,
+} from '../lib/progressionRules';
+import type { GoalId, PlanDay, TrainingPlan } from '../types/fitness';
+
+interface PlansScreenProps {
+  initialPlanId?: string | null;
+  onBackHome?: () => void;
+  onStartAssessment: (goalId: GoalId, options?: { fullBody?: boolean }) => void;
+  onLaunchWorkout: (
+    plan: TrainingPlan,
+    weekNumber: number,
+    day: PlanDay,
+    programDay?: number,
+  ) => void;
+}
+
+const WEEKDAY_LABELS = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
+const WEEKDAY_FALLBACK: Record<number, number[]> = {
+  2: [1, 4],
+  3: [1, 3, 5],
+  4: [1, 2, 4, 5],
+  5: [1, 2, 3, 5, 6],
+};
+
+function formatShortDate(iso?: string): string {
+  if (!iso) return '';
+  const parts = iso.slice(0, 10).split('-').map(Number);
+  if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) return '';
+  const dt = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2]));
+  return dt.toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    timeZone: 'UTC',
+  });
+}
+
+function getLocalTodayIso(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+interface CalendarCell {
+  key: string;
+  weekNumber: number;
+  weekDay: number; // 1..7
+  programDay: number; // 1..30, 1..60, 1..90 (or legacy 1..28, 1..56, 1..84)
+  dateIso: string;
+  session: PlanDay | null;
+}
+
+export const PlansScreen: React.FC<PlansScreenProps> = ({
+  initialPlanId,
+  onBackHome,
+  onStartAssessment,
+  onLaunchWorkout,
+}) => {
+  const { plans, workouts, activeDraft, deletePlan } = useApp();
+  const [selectedPlanId, setSelectedPlanId] = useState<string | null>(
+    initialPlanId || plans[0]?.id || null,
+  );
+  const [selectedMonth, setSelectedMonth] = useState<number>(1);
+  const [selectedWeekNum, setSelectedWeekNum] = useState<number>(1);
+  const [selectedCellKey, setSelectedCellKey] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [expandedExKey, setExpandedExKey] = useState<string | null>(null);
+
+  // Jump straight to newly generated plan whenever initialPlanId updates
+  useEffect(() => {
+    if (initialPlanId && plans.some((p) => p.id === initialPlanId)) {
+      setSelectedPlanId(initialPlanId);
+      setSelectedMonth(1);
+      setSelectedWeekNum(1);
+      setSelectedCellKey(null);
+      setExpandedExKey(null);
+    }
+  }, [initialPlanId, plans]);
+
+  const currentPlan = useMemo(
+    () => plans.find((p) => p.id === selectedPlanId) || plans[0] || null,
+    [plans, selectedPlanId],
+  );
+
+  const planStartIso = useMemo(() => {
+    if (!currentPlan) return '';
+    if (currentPlan.startDate) return currentPlan.startDate.slice(0, 10);
+    const firstDate = currentPlan.weeks[0]?.days[0]?.scheduledDate;
+    if (firstDate) return firstDate.slice(0, 10);
+    return currentPlan.createdAt.slice(0, 10);
+  }, [currentPlan]);
+
+  // Build exact calendar days covering 1..30 / 1..60 / 1..90 (or legacy 1..28 / 1..56 / 1..84)
+  const fullCalendarByMonth = useMemo(() => {
+    if (!currentPlan) return [];
+    const legacy = isLegacyPlan(currentPlan);
+    const totalDays = getPlanTotalDays(currentPlan);
+    const sessionByProgramDay = new Map<number, { weekNumber: number; session: PlanDay }>();
+
+    currentPlan.weeks.forEach((weekObj) => {
+      const fallbackSlots = WEEKDAY_FALLBACK[weekObj.days.length] || WEEKDAY_FALLBACK[3];
+      weekObj.days.forEach((d, idx) => {
+        const pd =
+          typeof d.programDay === 'number' && d.programDay >= 1
+            ? d.programDay
+            : (weekObj.weekNumber - 1) * 7 +
+              (typeof d.weekDay === 'number' && d.weekDay >= 1 && d.weekDay <= 7
+                ? d.weekDay
+                : fallbackSlots[idx] ?? Math.min(7, idx + 1));
+        sessionByProgramDay.set(pd, { weekNumber: weekObj.weekNumber, session: d });
+      });
+    });
+
+    const totalMonths = legacy
+      ? Math.max(1, Math.ceil(currentPlan.weeks.length / 4))
+      : Math.max(1, Math.ceil(totalDays / 30));
+
+    const months: {
+      monthIndex: number;
+      startDay: number;
+      endDay: number;
+      weeks: { weekNumber: number; cells: (CalendarCell | null)[] }[];
+    }[] = [];
+
+    for (let m = 1; m <= totalMonths; m++) {
+      const startDay = legacy ? (m - 1) * 28 + 1 : (m - 1) * 30 + 1;
+      const endDay = Math.min(totalDays, legacy ? m * 28 : m * 30);
+      const weeksInMonth: { weekNumber: number; cells: (CalendarCell | null)[] }[] = [];
+
+      // Pack days sequentially into crisp 7-column calendar rows ending strictly at endDay
+      for (let rowStart = startDay; rowStart <= endDay; rowStart += 7) {
+        const rowEnd = Math.min(endDay, rowStart + 6);
+        const cells: (CalendarCell | null)[] = [];
+        let rowWeekNum = Math.min(currentPlan.weeks.length, Math.ceil(rowStart / 7));
+
+        for (let pd = rowStart; pd <= rowStart + 6; pd++) {
+          if (pd > rowEnd) {
+            cells.push(null);
+            continue;
+          }
+          const hit = sessionByProgramDay.get(pd);
+          const weekNum =
+            hit?.weekNumber ?? Math.min(currentPlan.weeks.length, Math.ceil(pd / 7));
+          if (pd === rowStart) rowWeekNum = weekNum;
+          const wd = ((pd - 1) % 7) + 1;
+          const dateIso =
+            hit?.session.scheduledDate?.slice(0, 10) || addDaysIso(planStartIso, pd - 1);
+          cells.push({
+            key: `d${pd}`,
+            weekNumber: weekNum,
+            weekDay: wd,
+            programDay: pd,
+            dateIso,
+            session: hit?.session || null,
+          });
+        }
+        weeksInMonth.push({ weekNumber: rowWeekNum, cells });
+      }
+
+      months.push({ monthIndex: m, startDay, endDay, weeks: weeksInMonth });
+    }
+    return months;
+  }, [currentPlan, planStartIso]);
+
+  const activeMonthData = useMemo(
+    () =>
+      fullCalendarByMonth.find((m) => m.monthIndex === selectedMonth) ||
+      fullCalendarByMonth[0] ||
+      null,
+    [fullCalendarByMonth, selectedMonth],
+  );
+
+  const currentWeek = useMemo(() => {
+    if (!currentPlan) return null;
+    return (
+      currentPlan.weeks.find((w) => w.weekNumber === selectedWeekNum) ||
+      currentPlan.weeks[0] ||
+      null
+    );
+  }, [currentPlan, selectedWeekNum]);
+
+  const todayIso = useMemo(() => getProgressionTodayIso() || getLocalTodayIso(), []);
+
+  const progression = useMemo(
+    () =>
+      currentPlan
+        ? computePlanProgression(currentPlan, workouts, activeDraft, todayIso)
+        : null,
+    [currentPlan, workouts, activeDraft, todayIso],
+  );
+
+  // Resolve selected calendar cell (allows training/recovery days for preview or launch; never lands on rest day by default)
+  const selectedCell: CalendarCell | null = useMemo(() => {
+    if (!fullCalendarByMonth.length) return null;
+    const allCells = fullCalendarByMonth
+      .flatMap((m) => m.weeks.flatMap((w) => w.cells))
+      .filter((c): c is CalendarCell => c !== null);
+    if (selectedCellKey) {
+      const found = allCells.find((c) => c.key === selectedCellKey);
+      if (found && found.session) return found;
+    }
+    if (progression?.nextRequiredDay) {
+      const nextCell = allCells.find(
+        (c) => c.session?.id === progression.nextRequiredDay!.dayId,
+      );
+      if (nextCell) return nextCell;
+    }
+    const weekCells = allCells.filter((c) => c.weekNumber === (currentWeek?.weekNumber || 1));
+    return weekCells.find((c) => c.session) || allCells.find((c) => c.session) || null;
+  }, [fullCalendarByMonth, selectedCellKey, currentWeek, progression]);
+
+  const completionStats = useMemo(() => {
+    if (!progression) return { done: 0, total: 0, pct: 0 };
+    return {
+      done: progression.completedCount,
+      total: progression.totalRequiredCount,
+      pct: progression.progressPercent,
+    };
+  }, [progression]);
+
+  const currentProgramDay = useMemo(() => {
+    if (!currentPlan || !planStartIso) return null;
+    const totalDays = getPlanTotalDays(currentPlan);
+    if (progression?.isPlanComplete) {
+      return { day: totalDays, total: totalDays, label: 'All complete' };
+    }
+    if (progression?.nextRequiredDay) {
+      const nextPd = progression.nextRequiredDay.programDay;
+      return { day: nextPd, total: totalDays, label: `Next: Day ${nextPd}` };
+    }
+    const rawDay = diffIsoDays(planStartIso, todayIso) + 1;
+    if (rawDay < 1) {
+      return { day: 0, total: totalDays, label: `Starts ${formatShortDate(planStartIso)}` };
+    }
+    const clamped = Math.min(totalDays, rawDay);
+    return { day: clamped, total: totalDays, label: `Day ${clamped} of ${totalDays}` };
+  }, [currentPlan, planStartIso, todayIso, progression]);
+
+  if (plans.length === 0) {
+    return (
+      <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 sm:p-10 text-center max-w-lg mx-auto mt-4">
+        <CalendarDays
+          className="w-9 h-9 text-[var(--kc-accent-text)] mx-auto"
+          aria-hidden="true"
+        />
+        <h1 className="mt-3 font-display text-2xl font-bold text-slate-900 dark:text-slate-100">
+          Training Plans
+        </h1>
+        <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
+          Complete a goal assessment to generate a full 1, 2, or 3-month training schedule.
+        </p>
+        <button
+          type="button"
+          onClick={() => (onBackHome ? onBackHome() : onStartAssessment('pushups'))}
+          className="mt-5 inline-flex items-center gap-2 min-h-[44px] px-5 rounded-xl bg-[var(--kc-accent)] hover:bg-[var(--kc-accent-hover)] text-[var(--kc-accent-on)] text-sm font-semibold transition-colors"
+        >
+          {onBackHome ? (
+            <>
+              <ArrowLeft className="w-4 h-4" aria-hidden="true" />
+              <span>Choose a Goal</span>
+            </>
+          ) : (
+            <>
+              <Plus className="w-4 h-4" aria-hidden="true" />
+              <span>Create First Plan</span>
+            </>
+          )}
+        </button>
+      </div>
+    );
+  }
+
+  const daysPerWeekCount =
+    currentPlan?.daysPerWeek || currentPlan?.weeks[0]?.days.length || 0;
+  const totalCalendarDays = currentPlan ? getPlanTotalDays(currentPlan) : 0;
+  const durationLabel = currentPlan ? getPlanDurationLabel(currentPlan) : '';
+
+  return (
+    <div className="space-y-4 sm:space-y-5 w-full min-w-0">
+      {/* Page header with clean return to Home */}
+      <div className="flex items-center justify-between gap-3">
+        <div className="flex items-center gap-2 min-w-0">
+          {onBackHome && (
+            <button
+              type="button"
+              onClick={onBackHome}
+              aria-label="Back to Home"
+              className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] -ml-2 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0 transition-colors"
+            >
+              <ArrowLeft className="w-5 h-5" aria-hidden="true" />
+            </button>
+          )}
+          <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900 dark:text-slate-100 truncate">
+            {currentPlan ? currentPlan.goalTitle : 'Plans'}
+          </h1>
+        </div>
+        <button
+          type="button"
+          onClick={() =>
+            currentPlan
+              ? onStartAssessment(
+                  currentPlan.goalId,
+                  currentPlan.goalTitle === 'Full Body Workout' ? { fullBody: true } : undefined,
+                )
+              : onBackHome
+                ? onBackHome()
+                : onStartAssessment('pushups')
+          }
+          className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 rounded-xl bg-[var(--kc-accent)] hover:bg-[var(--kc-accent-hover)] text-[var(--kc-accent-on)] text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0"
+        >
+          <Plus className="w-4 h-4" aria-hidden="true" />
+          <span>New Plan</span>
+        </button>
+      </div>
+
+      {/* Plan selector (wraps cleanly on mobile) */}
+      {plans.length > 1 && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          {plans.map((p) => {
+            const active = currentPlan?.id === p.id;
+            return (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => {
+                  setSelectedPlanId(p.id);
+                  setSelectedMonth(1);
+                  setSelectedWeekNum(1);
+                  setSelectedCellKey(null);
+                }}
+                className={`min-h-[36px] px-3 rounded-lg text-xs font-medium whitespace-nowrap border transition-colors ${
+                  active
+                    ? 'bg-slate-900 dark:bg-slate-100 border-slate-900 dark:border-slate-100 text-white dark:text-slate-900'
+                    : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300'
+                }`}
+              >
+                {p.goalTitle} · {p.durationMonths}M
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {currentPlan && (
+        <div className="space-y-4">
+          {/* A. PLAN OVERVIEW */}
+          <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
+            <div className="p-4 sm:p-5 space-y-3">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-[11px] sm:text-xs font-medium text-[var(--kc-accent-text)]">
+                    {currentPlan.goalTitle} ·{' '}
+                    {currentPlan.status.charAt(0).toUpperCase() + currentPlan.status.slice(1)}
+                  </p>
+                  <h2 className="mt-0.5 font-display text-lg sm:text-xl font-bold text-slate-900 dark:text-slate-100">
+                    {currentPlan.planTitle}
+                  </h2>
+                </div>
+
+                {confirmDeleteId === currentPlan.id ? (
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void deletePlan(currentPlan.id);
+                        setConfirmDeleteId(null);
+                      }}
+                      className="min-h-[36px] px-3 rounded-lg bg-red-600 text-white text-xs font-medium"
+                    >
+                      Delete
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteId(null)}
+                      className="min-h-[36px] px-2 text-xs text-slate-500"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteId(currentPlan.id)}
+                    aria-label="Delete plan"
+                    className="inline-flex items-center gap-1 min-h-[36px] px-2 rounded-lg text-xs text-slate-500 hover:text-red-600 dark:hover:text-red-400 shrink-0"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span className="hidden sm:inline">Delete</span>
+                  </button>
+                )}
+              </div>
+
+              {/* Clean hairline overview metric strip */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-y-3 sm:gap-y-0 border-y border-[var(--kc-border)] py-3 text-xs sm:divide-x sm:divide-[var(--kc-border)]">
+                <div className="sm:pr-3">
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">Duration</p>
+                  <p className="mt-0.5 font-semibold text-slate-900 dark:text-slate-100 tabular-nums">
+                    {durationLabel}
+                  </p>
+                </div>
+                <div className="sm:px-3">
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">Current day</p>
+                  <p className="mt-0.5 font-semibold text-slate-900 dark:text-slate-100 tabular-nums">
+                    {currentProgramDay?.label || 'Day 1'}
+                  </p>
+                </div>
+                <div className="sm:px-3">
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">Frequency</p>
+                  <p className="mt-0.5 font-semibold text-slate-900 dark:text-slate-100 tabular-nums">
+                    {daysPerWeekCount} days / week
+                  </p>
+                </div>
+                <div className="sm:pl-3">
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">Progress</p>
+                  <p className="mt-0.5 font-semibold text-[var(--kc-accent-text)] tabular-nums">
+                    {completionStats.pct}% ({completionStats.done}/{completionStats.total})
+                  </p>
+                </div>
+              </div>
+
+              {/* Completion progress bar */}
+              <div className="space-y-1">
+                <div
+                  role="progressbar"
+                  aria-valuenow={completionStats.pct}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-label={`${currentPlan.goalTitle} completion percentage`}
+                  className="h-2 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden"
+                >
+                  <div
+                    className="h-full rounded-full bg-[var(--kc-accent)] transition-all duration-300"
+                    style={{ width: `${completionStats.pct}%` }}
+                  />
+                </div>
+              </div>
+
+              {(currentPlan.targetFocus ||
+                currentPlan.experienceLevel ||
+                currentPlan.difficulty ||
+                currentPlan.progressionStrategy) && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-slate-600 dark:text-slate-300 pt-1">
+                  {currentPlan.targetFocus && (
+                    <p>
+                      <span className="font-semibold text-slate-900 dark:text-slate-100">
+                        Target focus:
+                      </span>{' '}
+                      {currentPlan.targetFocus}
+                    </p>
+                  )}
+                  {currentPlan.difficulty && (
+                    <p>
+                      <span className="font-semibold text-slate-900 dark:text-slate-100">
+                        Difficulty:
+                      </span>{' '}
+                      {currentPlan.difficulty.charAt(0).toUpperCase() +
+                        currentPlan.difficulty.slice(1)}
+                    </p>
+                  )}
+                  {currentPlan.experienceLevel && (
+                    <p>
+                      <span className="font-semibold text-slate-900 dark:text-slate-100">
+                        Experience:
+                      </span>{' '}
+                      {currentPlan.experienceLevel.charAt(0).toUpperCase() +
+                        currentPlan.experienceLevel.slice(1)}
+                    </p>
+                  )}
+                  {currentPlan.progressionStrategy && (
+                    <p className="sm:col-span-2">
+                      <span className="font-semibold text-slate-900 dark:text-slate-100">
+                        Progression strategy:
+                      </span>{' '}
+                      {currentPlan.progressionStrategy}
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <details className="group border-t border-slate-100 dark:border-slate-800">
+              <summary className="px-4 sm:px-5 py-3 flex items-center justify-between gap-2 cursor-pointer select-none text-xs font-medium text-[var(--kc-accent-text)] min-h-[42px]">
+                <span>Objectives, recovery rules, checkpoints &amp; safety</span>
+                <ChevronDown
+                  className="w-4 h-4 transition-transform group-open:rotate-180 shrink-0"
+                  aria-hidden="true"
+                />
+              </summary>
+              <div className="px-4 sm:px-5 pb-4 pt-1 space-y-4 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
+                {currentPlan.summary && <p>{currentPlan.summary}</p>}
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  <div>
+                    <h3 className="font-semibold text-slate-900 dark:text-slate-100">Objectives</h3>
+                    <ul className="mt-1.5 space-y-1 list-disc list-inside">
+                      {currentPlan.objectives.map((o, i) => (
+                        <li key={i}>{o}</li>
+                      ))}
+                    </ul>
+                  </div>
+                  <div>
+                    <h3 className="font-semibold text-slate-900 dark:text-slate-100">
+                      Recovery Considerations
+                    </h3>
+                    <ul className="mt-1.5 space-y-1 list-disc list-inside">
+                      {currentPlan.recoveryConsiderations.map((r, i) => (
+                        <li key={i}>{r}</li>
+                      ))}
+                    </ul>
+                  </div>
+                  <div>
+                    <h3 className="font-semibold text-slate-900 dark:text-slate-100">
+                      Checkpoints
+                    </h3>
+                    <ul className="mt-1.5 space-y-1">
+                      {currentPlan.checkpoints.map((cp, i) => (
+                        <li key={i}>
+                          <span className="font-medium text-slate-800 dark:text-slate-200 tabular-nums">
+                            W{cp.week}:
+                          </span>{' '}
+                          {cp.label} — {cp.guidance}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-500 pt-2 border-t border-slate-100 dark:border-slate-800">
+                  {currentPlan.safetyCaveat}
+                </p>
+              </div>
+            </details>
+          </section>
+
+          {/* B. FULL-DURATION MONTHLY CALENDAR */}
+          <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 sm:p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                  Training Calendar
+                </h2>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                  {totalCalendarDays} days total
+                  {activeMonthData
+                    ? ` · Showing Days ${activeMonthData.startDay}–${activeMonthData.endDay}`
+                    : ''}{' '}
+                  · Tap any training day to view
+                </p>
+              </div>
+
+              {fullCalendarByMonth.length > 1 && (
+                <div
+                  role="group"
+                  aria-label="Select plan month"
+                  className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl"
+                >
+                  {fullCalendarByMonth.map((m) => (
+                    <button
+                      key={m.monthIndex}
+                      type="button"
+                      aria-pressed={activeMonthData?.monthIndex === m.monthIndex}
+                      aria-label={`Month ${m.monthIndex}`}
+                      onClick={() => {
+                        setSelectedMonth(m.monthIndex);
+                        const firstW = m.weeks[0]?.weekNumber || 1;
+                        setSelectedWeekNum(firstW);
+                        const firstTrain = m.weeks
+                          .flatMap((w) => w.cells)
+                          .find((c) => Boolean(c && c.session));
+                        setSelectedCellKey(firstTrain?.key || null);
+                      }}
+                      className={`min-h-[36px] min-w-[40px] px-2.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors ${
+                        activeMonthData?.monthIndex === m.monthIndex
+                          ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                          : 'text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      M{m.monthIndex}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Weekday header row */}
+            <div className="grid grid-cols-7 gap-1 text-center text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+              {WEEKDAY_LABELS.map((lbl, idx) => (
+                <span key={idx}>{lbl}</span>
+              ))}
+            </div>
+
+            {/* Calendar rows: exact days within selected month (30 / 60 / 90 or legacy 28 / 56 / 84) */}
+            {activeMonthData && (
+              <div className="space-y-1.5">
+                {activeMonthData.weeks.map((wk, rowIdx) => (
+                  <div key={`${activeMonthData.monthIndex}-${rowIdx}`} className="grid grid-cols-7 gap-1">
+                    {wk.cells.map((cell, colIdx) => {
+                      if (!cell) {
+                        return (
+                          <div
+                            key={`empty-${rowIdx}-${colIdx}`}
+                            aria-hidden="true"
+                            className="min-h-[46px] sm:min-h-[52px]"
+                          />
+                        );
+                      }
+                      const isSelected = selectedCell?.key === cell.key;
+                      const isTraining = Boolean(cell.session);
+                      const isRecovery = cell.session?.sessionType === 'recovery';
+                      const dayState = progression?.getCalendarDayStatus(
+                        cell.programDay,
+                        cell.session,
+                        cell.dateIso,
+                      );
+                      const status = dayState?.status || (isTraining ? 'locked' : 'rest');
+                      const isDone = status === 'completed';
+                      const isInProgress = status === 'in_progress';
+                      const isMissed = status === 'missed';
+                      const isLocked = status === 'locked';
+                      const isCurrentDay =
+                        currentProgramDay?.day === cell.programDay ||
+                        Boolean(dayState?.isNextRequired);
+
+                      if (!isTraining) {
+                        return (
+                          <div
+                            key={cell.key}
+                            data-rest-day="true"
+                            data-day-status="rest"
+                            aria-label={`Day ${cell.programDay} — Rest day`}
+                            className={`min-h-[46px] sm:min-h-[52px] rounded-lg border border-dashed flex flex-col items-center justify-center px-0.5 py-1 text-[11px] sm:text-xs tabular-nums select-none cursor-default ${
+                              isCurrentDay
+                                ? 'bg-slate-100/90 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300 border-slate-400 dark:border-slate-500'
+                                : 'bg-slate-50/80 dark:bg-slate-900/60 text-slate-400 dark:text-slate-500 border-slate-200 dark:border-slate-800'
+                            }`}
+                          >
+                            <span className="font-medium leading-none">D{cell.programDay}</span>
+                            <span className="mt-1 leading-none text-[9px] sm:text-[10px] font-medium uppercase">
+                              Rest
+                            </span>
+                          </div>
+                        );
+                      }
+
+                      let cellStyle =
+                        'bg-[var(--kc-accent-soft)] text-[var(--kc-accent-text)] border-[var(--kc-accent-stroke)]/40';
+                      let cellBadge = isRecovery ? 'Rec' : 'Go';
+                      let statusLabel = cell.session!.title;
+
+                      if (isDone) {
+                        cellStyle =
+                          'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700';
+                        cellBadge = '✓';
+                        statusLabel = 'completed workout';
+                      } else if (isInProgress) {
+                        cellStyle =
+                          'bg-[var(--kc-accent-soft)] text-[var(--kc-accent-text)] border-[var(--kc-accent-stroke)]';
+                        cellBadge = 'Live';
+                        statusLabel = `${cell.session!.title} (in progress)`;
+                      } else if (isMissed) {
+                        cellStyle =
+                          'bg-rose-50 dark:bg-rose-950/45 text-rose-800 dark:text-rose-300 border-rose-300 dark:border-rose-700';
+                        cellBadge = 'Miss';
+                        statusLabel = `${cell.session!.title} (missed — ready to resume)`;
+                      } else if (isLocked) {
+                        cellStyle =
+                          'bg-slate-100/80 dark:bg-slate-800/50 text-slate-500 dark:text-slate-400 border-slate-200 dark:border-slate-700/80';
+                        cellBadge = 'Lock';
+                        statusLabel = `${cell.session!.title} (locked — preview only)`;
+                      } else if (isRecovery) {
+                        cellStyle =
+                          'bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-300 border-amber-300 dark:border-amber-700';
+                        cellBadge = 'Rec';
+                      }
+
+                      return (
+                        <button
+                          key={cell.key}
+                          type="button"
+                          data-day-status={status}
+                          data-program-day={cell.programDay}
+                          aria-pressed={isSelected}
+                          onClick={() => {
+                            setSelectedWeekNum(cell.weekNumber);
+                            setSelectedCellKey(cell.key);
+                          }}
+                          aria-label={`Day ${cell.programDay}, ${formatShortDate(cell.dateIso)} — ${statusLabel}`}
+                          className={`min-h-[46px] sm:min-h-[52px] rounded-lg border flex flex-col items-center justify-center px-0.5 py-1 text-[11px] sm:text-xs tabular-nums transition-all ${cellStyle} ${
+                            isSelected
+                              ? 'ring-2 ring-[var(--kc-accent-stroke)] ring-offset-1 ring-offset-[var(--kc-surface)]'
+                              : isCurrentDay
+                                ? 'ring-1 ring-slate-500/70 dark:ring-slate-400/70'
+                                : ''
+                          }`}
+                        >
+                          <span className="font-semibold leading-none">
+                            D{cell.programDay}
+                          </span>
+                          <span className="mt-1 leading-none text-[9px] sm:text-[10px] font-semibold uppercase inline-flex items-center gap-0.5">
+                            {isLocked ? (
+                              <Lock className="w-2.5 h-2.5" aria-hidden="true" />
+                            ) : (
+                              cellBadge
+                            )}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* Compact Legend */}
+            <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400 pt-1">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-2.5 h-2.5 rounded-sm bg-[var(--kc-accent)]" />
+                Available
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-2.5 h-2.5 rounded-sm bg-emerald-500/80" />
+                Done
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-2.5 h-2.5 rounded-sm bg-rose-500/80" />
+                Missed
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-2.5 h-2.5 rounded-sm bg-amber-400/80" />
+                Recovery
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-2.5 h-2.5 rounded-sm bg-slate-300 dark:bg-slate-600" />
+                Locked
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-2.5 h-2.5 rounded-sm border border-dashed border-slate-400 dark:border-slate-500" />
+                Rest
+              </span>
+            </div>
+          </section>
+
+          {/* D. SELECTED DAY WORKOUT DETAILS (or Read-Only Preview / Rest Day guidance) */}
+          {selectedCell && (() => {
+            const selectedDayState = progression?.getCalendarDayStatus(
+              selectedCell.programDay,
+              selectedCell.session,
+              selectedCell.dateIso,
+            );
+            const selectedStatus = selectedDayState?.status || (selectedCell.session ? 'locked' : 'rest');
+            const isSelectedLocked = selectedStatus === 'locked';
+            const isSelectedMissed = selectedStatus === 'missed';
+            const isSelectedInProgress = selectedStatus === 'in_progress';
+            const isSelectedDone = selectedStatus === 'completed';
+
+            return (
+            <section
+              data-testid="selected-day-panel"
+              data-day-status={selectedStatus}
+              className={`rounded-2xl border p-4 sm:p-5 space-y-3 transition-colors ${
+                isSelectedLocked
+                  ? 'bg-slate-50/80 dark:bg-slate-900/60 border-dashed border-slate-300 dark:border-slate-700'
+                  : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 border-t-[3px] border-t-[var(--kc-accent)]'
+              }`}
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                    Day {selectedCell.programDay} · Week {selectedCell.weekNumber} ·{' '}
+                    {formatShortDate(selectedCell.dateIso)}
+                  </p>
+                  <h3 className="mt-0.5 text-base sm:text-lg font-semibold text-slate-900 dark:text-slate-100">
+                    {selectedCell.session ? selectedCell.session.title : 'Rest & Recovery Day'}
+                  </h3>
+                </div>
+                {isSelectedDone ? (
+                  <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-600 dark:text-emerald-400 shrink-0">
+                    <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
+                    Done
+                  </span>
+                ) : isSelectedLocked ? (
+                  <span className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 dark:text-slate-400 shrink-0">
+                    <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+                    Locked
+                  </span>
+                ) : isSelectedMissed ? (
+                  <span className="text-xs font-semibold text-rose-600 dark:text-rose-400 shrink-0">
+                    Missed · Next up
+                  </span>
+                ) : isSelectedInProgress ? (
+                  <span className="text-xs font-semibold text-[var(--kc-accent-text)] shrink-0">
+                    In progress
+                  </span>
+                ) : selectedCell.session ? (
+                  <span className="text-xs font-semibold text-[var(--kc-accent-text)] shrink-0">
+                    Available
+                  </span>
+                ) : null}
+              </div>
+
+              {selectedCell.session ? (
+                <>
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600 dark:text-slate-400">
+                    <span className="capitalize font-medium text-[var(--kc-accent-text)]">
+                      {selectedCell.session.sessionType} session
+                    </span>
+                    <span className="inline-flex items-center gap-1 tabular-nums">
+                      <Clock className="w-3.5 h-3.5" aria-hidden="true" />
+                      ~{selectedCell.session.estimatedMinutes} min
+                    </span>
+                  </div>
+
+                  <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                    {selectedCell.session.adaptationNote || selectedCell.session.coachingNote}
+                  </p>
+
+                  {/* Full exercise list with animated demo, sets/reps, rest durations & concise instructions */}
+                  <div className="divide-y divide-slate-100 dark:divide-slate-800 border-t border-slate-100 dark:border-slate-800">
+                    {selectedCell.session.exercises.map((pe, idx) => {
+                      const ex = getExerciseById(pe.exerciseId);
+                      const isLastEx = idx === selectedCell.session!.exercises.length - 1;
+                      const betweenExRest = Math.min(120, Math.max(45, pe.restSeconds + 15));
+                      const rowKey = `${currentPlan.id}-${selectedCellKey || 'sel'}-${pe.exerciseId}-${idx}`;
+                      const isOpen = expandedExKey === rowKey;
+                      return (
+                        <details
+                          key={rowKey}
+                          open={isOpen}
+                          onToggle={(e) => {
+                            const nextOpen = (e.currentTarget as HTMLDetailsElement).open;
+                            setExpandedExKey((prev) => {
+                              if (nextOpen) return rowKey;
+                              return prev === rowKey ? null : prev;
+                            });
+                          }}
+                          className="group py-3"
+                        >
+                          <summary className="flex items-center justify-between gap-3 cursor-pointer select-none min-w-0 list-none">
+                            <div className="flex items-center gap-3 min-w-0">
+                              {ex && (
+                                <div className="w-12 h-10 shrink-0">
+                                  <ExerciseVisual
+                                    visualKey={ex.visualKey}
+                                    exerciseId={ex.id}
+                                    alt={ex.name}
+                                    aspectClass="w-12 h-10 !rounded-lg"
+                                    animate={false}
+                                  />
+                                </div>
+                              )}
+                              <div className="min-w-0">
+                                <p className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                                  {idx + 1}. {ex?.name || pe.exerciseId}
+                                </p>
+                                <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                                  Rest {pe.restSeconds}s between sets
+                                  {!isLastEx ? ` · ${betweenExRest}s before next` : ''}
+                                </p>
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <span className="font-mono text-xs font-semibold text-slate-800 dark:text-slate-100 whitespace-nowrap tabular-nums">
+                                {pe.sets} × {pe.reps}
+                              </span>
+                              <ChevronDown
+                                className="w-4 h-4 text-slate-400 transition-transform group-open:rotate-180"
+                                aria-hidden="true"
+                              />
+                            </div>
+                          </summary>
+
+                          <div className="mt-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 p-3 space-y-3 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                            {ex && isOpen && (
+                              <div className="max-w-sm mx-auto">
+                                <ExerciseDemoPlayer
+                                  visualKey={ex.visualKey}
+                                  exerciseId={ex.id}
+                                  alt={ex.name}
+                                  aspectClass="aspect-[4/3]"
+                                  compact
+                                  fallbackText={pe.tempoNote}
+                                />
+                              </div>
+                            )}
+                            {ex ? (
+                              <>
+                                <div>
+                                  <p className="font-semibold text-slate-900 dark:text-slate-100">
+                                    How to perform
+                                  </p>
+                                  <ol className="mt-1 list-decimal list-inside space-y-0.5">
+                                    {ex.instructions.slice(0, 3).map((s, i) => (
+                                      <li key={i}>{s}</li>
+                                    ))}
+                                  </ol>
+                                </div>
+                                <p className="text-[11px] text-slate-500 dark:text-slate-400 pt-1.5 border-t border-slate-200/70 dark:border-slate-700/70">
+                                  <span className="font-semibold text-slate-700 dark:text-slate-300">
+                                    Safety:
+                                  </span>{' '}
+                                  {ex.safetyNotes}
+                                </p>
+                              </>
+                            ) : (
+                              <p>Follow {pe.tempoNote || 'slow, controlled form'} with steady breathing.</p>
+                            )}
+                          </div>
+                        </details>
+                      );
+                    })}
+                  </div>
+
+                  {isSelectedLocked ? (
+                    <div
+                      role="note"
+                      data-testid="locked-day-notice"
+                      className="rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 p-3.5 flex items-start gap-2.5 text-xs text-slate-600 dark:text-slate-300 leading-relaxed"
+                    >
+                      <Lock
+                        className="w-4 h-4 text-slate-400 dark:text-slate-500 shrink-0 mt-0.5"
+                        aria-hidden="true"
+                      />
+                      <div>
+                        <p className="font-semibold text-slate-800 dark:text-slate-100">
+                          Read-only preview · Locked
+                        </p>
+                        <p className="mt-0.5">
+                          {selectedDayState?.lockReason ||
+                            'Complete the previous required workout first to unlock this session.'}
+                        </p>
+                      </div>
+                    </div>
+                  ) : (() => {
+                    const matchesDraft =
+                      activeDraft &&
+                      activeDraft.planId === currentPlan.id &&
+                      activeDraft.weekNumber === selectedCell.weekNumber &&
+                      activeDraft.dayId === selectedCell.session!.id;
+                    return (
+                      <button
+                        type="button"
+                        data-testid="launch-workout-btn"
+                        onClick={() =>
+                          onLaunchWorkout(
+                            currentPlan,
+                            selectedCell.weekNumber,
+                            selectedCell.session!,
+                            selectedCell.programDay,
+                          )
+                        }
+                        className={`w-full min-h-[46px] rounded-xl inline-flex items-center justify-center gap-2 text-sm font-semibold transition-colors ${
+                          selectedCell.session!.completed && !matchesDraft
+                            ? 'border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+                            : 'bg-[var(--kc-accent)] hover:bg-[var(--kc-accent-hover)] text-[var(--kc-accent-on)]'
+                        }`}
+                      >
+                        <Play className="w-4 h-4 fill-current" aria-hidden="true" />
+                        <span>
+                          {matchesDraft
+                            ? 'Resume Workout'
+                            : isSelectedMissed
+                              ? 'Start Missed Session'
+                              : selectedCell.session!.completed
+                                ? 'Repeat Workout'
+                                : 'Play Workout'}
+                        </span>
+                      </button>
+                    );
+                  })()}
+                </>
+              ) : (
+                <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+                  {currentPlan.weeks.find((w) => w.weekNumber === selectedCell.weekNumber)
+                    ?.recoveryGuidance ||
+                    'Scheduled rest day. Light walking, hydration, and steady sleep support muscle and tendon adaptation before your next session.'}
+                </p>
+              )}
+            </section>
+            );
+          })()}
+
+          {/* C. WEEKLY BREAKDOWN */}
+          <section className="space-y-3">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {currentPlan.weeks.map((week) => {
+                const doneCount = week.days.filter((d) => d.completed).length;
+                const active = currentWeek?.weekNumber === week.weekNumber;
+                return (
+                  <button
+                    key={week.weekNumber}
+                    type="button"
+                    onClick={() => {
+                      setSelectedWeekNum(week.weekNumber);
+                      const firstPd = week.days[0]
+                        ? getProgramDayForSession(week.weekNumber, week.days[0])
+                        : (week.weekNumber - 1) * 7 + 1;
+                      setSelectedMonth(
+                        isLegacyPlan(currentPlan)
+                          ? Math.ceil(week.weekNumber / 4)
+                          : Math.ceil(firstPd / 30),
+                      );
+                      setSelectedCellKey(`d${firstPd}`);
+                    }}
+                    className={`min-h-[36px] px-3 rounded-lg text-xs font-medium whitespace-nowrap tabular-nums transition-colors ${
+                      active
+                        ? 'bg-[var(--kc-accent)] text-[var(--kc-accent-on)]'
+                        : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300'
+                    }`}
+                  >
+                    W{week.weekNumber} ({doneCount}/{week.days.length})
+                  </button>
+                );
+              })}
+            </div>
+
+            {currentWeek && (() => {
+              const legacy = isLegacyPlan(currentPlan);
+              const span = legacy
+                ? {
+                    startDay: (currentWeek.weekNumber - 1) * 7 + 1,
+                    endDay: Math.min(totalCalendarDays, currentWeek.weekNumber * 7),
+                  }
+                : getWeekDaySpan(currentPlan.durationMonths, currentWeek.weekNumber);
+              const trainingDaysSet = new Set(
+                currentWeek.days.map((d) => getProgramDayForSession(currentWeek.weekNumber, d)),
+              );
+              const restDays: number[] = [];
+              for (let pd = span.startDay; pd <= span.endDay; pd++) {
+                if (!trainingDaysSet.has(pd)) restDays.push(pd);
+              }
+              return (
+                <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 sm:p-5 space-y-3">
+                  <div>
+                    <h3 className="text-sm sm:text-base font-semibold text-slate-900 dark:text-slate-100">
+                      Week {currentWeek.weekNumber}: {currentWeek.focus}
+                    </h3>
+                    <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                      Days {span.startDay}–{span.endDay} · {currentWeek.days.length} training{' '}
+                      {currentWeek.days.length === 1 ? 'day' : 'days'} · {restDays.length} rest{' '}
+                      {restDays.length === 1 ? 'day' : 'days'}
+                    </p>
+                    {currentWeek.progressionFocus && (
+                      <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
+                        <span className="font-medium text-slate-800 dark:text-slate-200">
+                          Progression:
+                        </span>{' '}
+                        {currentWeek.progressionFocus}
+                      </p>
+                    )}
+                    {currentWeek.recoveryGuidance && (
+                      <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
+                        <span className="font-medium text-slate-800 dark:text-slate-200">
+                          Recovery:
+                        </span>{' '}
+                        {currentWeek.recoveryGuidance}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="divide-y divide-slate-100 dark:divide-slate-800 border-t border-slate-100 dark:border-slate-800">
+                    {currentWeek.days.map((day) => {
+                      const pd = getProgramDayForSession(currentWeek.weekNumber, day);
+                      const rowState = progression?.getCalendarDayStatus(pd, day, day.scheduledDate);
+                      const rowStatus = rowState?.status || (day.completed ? 'completed' : 'locked');
+                      const rowLabel =
+                        rowStatus === 'completed'
+                          ? 'Done'
+                          : rowStatus === 'in_progress'
+                            ? 'In progress'
+                            : rowStatus === 'missed'
+                              ? 'Missed'
+                              : rowStatus === 'locked'
+                                ? 'Locked'
+                                : 'Available';
+                      const rowClass =
+                        rowStatus === 'completed'
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : rowStatus === 'missed'
+                            ? 'text-rose-600 dark:text-rose-400'
+                            : rowStatus === 'locked'
+                              ? 'text-slate-400 dark:text-slate-500'
+                              : 'text-[var(--kc-accent-text)]';
+                      return (
+                        <button
+                          key={day.id}
+                          type="button"
+                          onClick={() => {
+                            setSelectedCellKey(`d${pd}`);
+                            setSelectedMonth(
+                              legacy ? Math.ceil(currentWeek.weekNumber / 4) : Math.ceil(pd / 30),
+                            );
+                          }}
+                          className="w-full py-2.5 flex items-center justify-between gap-3 text-left hover:bg-slate-50/70 dark:hover:bg-slate-800/40 rounded-lg px-1.5 -mx-1.5 transition-colors"
+                        >
+                          <div className="min-w-0">
+                            <p className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
+                              {day.title}
+                            </p>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                              Day {pd}
+                              {day.scheduledDate ? ` · ${formatShortDate(day.scheduledDate)}` : ''} ·{' '}
+                              {day.exercises.length} exercises · ~{day.estimatedMinutes}m
+                            </p>
+                          </div>
+                          <span className={`text-[11px] font-medium shrink-0 inline-flex items-center gap-1 ${rowClass}`}>
+                            {rowStatus === 'locked' && <Lock className="w-3 h-3" aria-hidden="true" />}
+                            <span>{rowLabel}</span>
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {restDays.length > 0 && (
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 pt-2 border-t border-slate-100 dark:border-slate-800 tabular-nums">
+                      Rest days:{' '}
+                      {restDays.map((pd) => `Day ${pd}`).join(', ')}
+                    </p>
+                  )}
+                </div>
+              );
+            })()}
+          </section>
+        </div>
+      )}
+    </div>
+  );
+};

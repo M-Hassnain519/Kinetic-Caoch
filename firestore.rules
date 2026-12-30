@@ -1,0 +1,226 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 0: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isOwner(userId) {
+      return isVerified() && isValidId(userId) && request.auth.uid == userId;
+    }
+
+    function isValidGoalId(goalId) {
+      return goalId is string && goalId in [
+        'pushups',
+        'pullups',
+        'lower_body',
+        'core',
+        'knee_alignment',
+        'carrying_angle',
+        'flat_feet',
+        'mobility'
+      ];
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'userId', 'displayName', 'age', 'experience', 'units', 'theme', 'photoAssessmentConsent', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'displayName', 'email', 'age', 'weightKg', 'heightCm', 'gender',
+          'onboardingCompleted', 'experience', 'equipment',
+          'preferredDaysPerWeek', 'preferredMinutesPerDay', 'language', 'units',
+          'theme', 'activeGoals', 'photoAssessmentConsent', 'updatedAt'
+        ])
+        && data.userId == userId
+        && data.userId == request.auth.uid
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && (!('email' in data) || (data.email is string && data.email.size() <= 160))
+        && data.age is int && data.age >= 13 && data.age <= 100
+        && (!('weightKg' in data) || (data.weightKg is number && data.weightKg >= 20 && data.weightKg <= 350))
+        && (!('heightCm' in data) || (data.heightCm is number && data.heightCm >= 80 && data.heightCm <= 260))
+        && (!('gender' in data) || (data.gender is string && data.gender in ['female', 'male', 'non_binary', 'prefer_not_to_say']))
+        && (!('onboardingCompleted' in data) || data.onboardingCompleted is bool)
+        && data.experience in ['beginner', 'intermediate', 'advanced']
+        && (!('equipment' in data) || (data.equipment is list && data.equipment.size() <= 12))
+        && (!('preferredDaysPerWeek' in data) || (data.preferredDaysPerWeek is int && data.preferredDaysPerWeek >= 1 && data.preferredDaysPerWeek <= 7))
+        && (!('preferredMinutesPerDay' in data) || (data.preferredMinutesPerDay is int && data.preferredMinutesPerDay >= 10 && data.preferredMinutesPerDay <= 180))
+        && (!('language' in data) || (data.language is string && data.language.size() <= 20))
+        && data.units in ['metric', 'imperial']
+        && data.theme in ['light', 'dark', 'system']
+        && (!('activeGoals' in data) || (data.activeGoals is list && data.activeGoals.size() <= 8))
+        && data.photoAssessmentConsent is bool
+        && data.updatedAt == request.time;
+    }
+
+    function isValidAssessment(data, userId) {
+      return data.keys().hasAll(['userId', 'goalId', 'durationMonths', 'answers', 'createdAt'])
+        && data.keys().hasOnly(['userId', 'goalId', 'durationMonths', 'answers', 'createdAt'])
+        && data.userId == userId
+        && data.userId == request.auth.uid
+        && isValidGoalId(data.goalId)
+        && data.durationMonths is int && data.durationMonths in [1, 2, 3]
+        && data.answers is map && data.answers.size() <= 25
+        && data.createdAt is timestamp;
+    }
+
+    function isValidTrainingPlan(data, userId) {
+      return data.keys().hasAll([
+          'userId', 'goalId', 'goalTitle', 'planTitle', 'durationMonths', 'source', 'status', 'weeks', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'goalId', 'goalTitle', 'planTitle', 'durationMonths', 'summary', 'safetyCaveat',
+          'source', 'status', 'objectives', 'recoveryConsiderations', 'progressionCriteria',
+          'checkpoints', 'weeks', 'createdAt', 'updatedAt'
+        ])
+        && data.userId == userId
+        && data.userId == request.auth.uid
+        && isValidGoalId(data.goalId)
+        && data.goalTitle is string && data.goalTitle.size() >= 1 && data.goalTitle.size() <= 100
+        && data.planTitle is string && data.planTitle.size() >= 1 && data.planTitle.size() <= 160
+        && data.durationMonths is int && data.durationMonths in [1, 2, 3]
+        && (!('summary' in data) || (data.summary is string && data.summary.size() <= 1200))
+        && (!('safetyCaveat' in data) || (data.safetyCaveat is string && data.safetyCaveat.size() <= 800))
+        && data.source in ['ai', 'local_engine']
+        && data.status in ['active', 'completed', 'paused']
+        && (!('objectives' in data) || (data.objectives is list && data.objectives.size() <= 10))
+        && (!('recoveryConsiderations' in data) || (data.recoveryConsiderations is list && data.recoveryConsiderations.size() <= 10))
+        && (!('progressionCriteria' in data) || (data.progressionCriteria is list && data.progressionCriteria.size() <= 10))
+        && (!('checkpoints' in data) || (data.checkpoints is list && data.checkpoints.size() <= 6))
+        && data.weeks is list && data.weeks.size() >= 1 && data.weeks.size() <= 12
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidWorkoutLog(data, userId) {
+      return data.keys().hasAll([
+          'userId', 'goalId', 'planId', 'weekNumber', 'dayId', 'dayTitle',
+          'durationSeconds', 'exercises', 'feedback', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'goalId', 'planId', 'weekNumber', 'dayId', 'dayTitle',
+          'durationSeconds', 'exercises', 'feedback', 'adaptation', 'bestNumericRep', 'createdAt'
+        ])
+        && data.userId == userId
+        && data.userId == request.auth.uid
+        && isValidGoalId(data.goalId)
+        && data.planId is string && isValidId(data.planId)
+        && data.weekNumber is int && data.weekNumber >= 1 && data.weekNumber <= 12
+        && data.dayId is string && data.dayId.size() >= 1 && data.dayId.size() <= 128
+        && data.dayTitle is string && data.dayTitle.size() >= 1 && data.dayTitle.size() <= 160
+        && data.durationSeconds is int && data.durationSeconds >= 0 && data.durationSeconds <= 28800
+        && data.exercises is list && data.exercises.size() >= 1 && data.exercises.size() <= 16
+        && data.feedback is map && data.feedback.size() <= 10
+        && (!('adaptation' in data) || (data.adaptation is map && data.adaptation.size() <= 10))
+        && (!('bestNumericRep' in data) || (data.bestNumericRep is number && data.bestNumericRep >= 0 && data.bestNumericRep <= 1000))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidNotification(data, userId) {
+      return data.keys().hasAll(['userId', 'title', 'body', 'kind', 'read', 'createdAt'])
+        && data.keys().hasOnly(['userId', 'goalId', 'title', 'body', 'kind', 'read', 'createdAt'])
+        && data.userId == userId
+        && data.userId == request.auth.uid
+        && (!('goalId' in data) || (data.goalId is string && data.goalId.size() <= 40))
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+        && data.body is string && data.body.size() >= 1 && data.body.size() <= 800
+        && data.kind in ['adaptation', 'checkpoint', 'safety', 'system']
+        && data.read is bool
+        && data.createdAt is timestamp;
+    }
+
+    match /users/{userId}/private/{docId} {
+      allow get: if isOwner(userId) && docId == 'profile';
+      allow create: if isOwner(userId) && docId == 'profile' && isValidUserProfile(incoming(), userId);
+      allow update: if isOwner(userId)
+        && docId == 'profile'
+        && isValidUserProfile(incoming(), userId)
+        && incoming().userId == existing().userId
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'email', 'age', 'weightKg', 'heightCm', 'gender',
+          'onboardingCompleted', 'experience', 'equipment',
+          'preferredDaysPerWeek', 'preferredMinutesPerDay', 'language',
+          'units', 'theme', 'activeGoals', 'photoAssessmentConsent', 'updatedAt'
+        ]);
+      allow delete: if isOwner(userId) && docId == 'profile';
+    }
+
+    match /users/{userId}/assessments/{assessmentId} {
+      allow get: if isOwner(userId) && isValidId(assessmentId);
+      allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+      allow create: if isOwner(userId)
+        && isValidId(assessmentId)
+        && isValidAssessment(incoming(), userId)
+        && incoming().createdAt == request.time;
+      allow delete: if isOwner(userId) && isValidId(assessmentId);
+    }
+
+    match /users/{userId}/plans/{planId} {
+      allow get: if isOwner(userId) && isValidId(planId);
+      allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+      allow create: if isOwner(userId)
+        && isValidId(planId)
+        && isValidTrainingPlan(incoming(), userId)
+        && incoming().createdAt == request.time;
+      allow update: if isOwner(userId)
+        && isValidId(planId)
+        && isValidTrainingPlan(incoming(), userId)
+        && incoming().userId == existing().userId
+        && incoming().goalId == existing().goalId
+        && incoming().createdAt == existing().createdAt
+        && existing().status != 'completed'
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'weeks', 'updatedAt'
+        ]);
+      allow delete: if isOwner(userId) && isValidId(planId);
+    }
+
+    match /users/{userId}/workouts/{workoutId} {
+      allow get: if isOwner(userId) && isValidId(workoutId);
+      allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+      allow create: if isOwner(userId)
+        && isValidId(workoutId)
+        && isValidWorkoutLog(incoming(), userId)
+        && incoming().createdAt == request.time;
+      allow delete: if isOwner(userId) && isValidId(workoutId);
+    }
+
+    match /users/{userId}/notifications/{notificationId} {
+      allow get: if isOwner(userId) && isValidId(notificationId);
+      allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+      allow create: if isOwner(userId)
+        && isValidId(notificationId)
+        && isValidNotification(incoming(), userId)
+        && incoming().createdAt == request.time;
+      allow update: if isOwner(userId)
+        && isValidId(notificationId)
+        && isValidNotification(incoming(), userId)
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['read']);
+      allow delete: if isOwner(userId) && isValidId(notificationId);
+    }
+  }
+}

@@ -1,0 +1,1613 @@
+import 'dotenv/config';
+import express from 'express';
+import type { Request, Response, NextFunction } from 'express';
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { GoogleGenAI } from '@google/genai';
+import { z } from 'zod';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const PORT = Number(process.env.PORT || 3000);
+const APP_VERSION = process.env.npm_package_version || '1.0.0';
+const AI_MODEL = 'gemini-3.5-flash-lite';
+
+function getGeminiClient(): GoogleGenAI | null {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY' || apiKey.trim().length < 8) {
+    return null;
+  }
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: { 'User-Agent': 'aistudio-build' },
+      timeout: 55_000,
+    },
+  });
+}
+
+// Simple bounded in-memory rate limiter for AI endpoints
+const rateBuckets = new Map<string, { count: number; resetAt: number }>();
+const RATE_WINDOW_MS = 60_000;
+const RATE_MAX_REQ = 18;
+
+function aiRateLimit(req: Request, res: Response, next: NextFunction): void {
+  const ip =
+    (typeof req.headers['x-forwarded-for'] === 'string'
+      ? req.headers['x-forwarded-for'].split(',')[0]?.trim()
+      : undefined) ||
+    req.socket.remoteAddress ||
+    'unknown';
+  const now = Date.now();
+  const entry = rateBuckets.get(ip);
+  if (!entry || now > entry.resetAt) {
+    if (rateBuckets.size > 5000) rateBuckets.clear();
+    rateBuckets.set(ip, { count: 1, resetAt: now + RATE_WINDOW_MS });
+    next();
+    return;
+  }
+  if (entry.count >= RATE_MAX_REQ) {
+    res.status(429).json({
+      error: 'Too many coaching requests. Please wait a minute and try again.',
+    });
+    return;
+  }
+  entry.count += 1;
+  next();
+}
+
+const GoalIdSchema = z.enum([
+  'pushups',
+  'pullups',
+  'lower_body',
+  'core',
+  'knee_alignment',
+  'carrying_angle',
+  'flat_feet',
+  'mobility',
+]);
+
+const DifficultySchema = z.enum(['beginner', 'normal', 'challenging']);
+
+const REP_BENCHMARK_GOALS = new Set(['pushups', 'pullups', 'lower_body', 'core']);
+const FUNCTIONAL_SUPPORT_EXERCISE_IDS: Record<string, Set<string>> = {
+  // Lower-limb strength, hip/knee control, balance, and functional movement
+  knee_alignment: new Set([
+    'bodyweight-squat',
+    'glute-bridge',
+    'side-lying-clamshell',
+    'wall-sit',
+    'spanish-tempo-hinge',
+    'split-squat',
+  ]),
+  // Upper-limb strength, shoulder and arm function, and mobility
+  carrying_angle: new Set([
+    'scapular-pushup',
+    'wall-pushup',
+    'doorway-towel-row',
+    'carrying-angle-grip-check',
+    'thoracic-open-book',
+    'bird-dog',
+  ]),
+  // Foot and ankle strength, balance, and functional support
+  flat_feet: new Set([
+    'short-foot-doming',
+    'toe-yoga',
+    'calf-raise',
+    'half-kneeling-hip-ankle',
+    'standing-march',
+    'glute-bridge-march',
+  ]),
+};
+
+const GeneratePlanRequestSchema = z
+  .object({
+    goalId: GoalIdSchema,
+    goalTitle: z.string().min(2).max(100),
+    durationMonths: z.union([z.literal(1), z.literal(2), z.literal(3)]),
+    totalDays: z.union([z.literal(30), z.literal(60), z.literal(90)]).optional(),
+    difficulty: DifficultySchema.optional(),
+    startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+    profile: z.object({
+      age: z.number().int().min(13).max(100),
+      experience: z.enum(['beginner', 'intermediate', 'advanced']),
+      equipment: z.array(z.string().max(40)).max(12),
+      units: z.enum(['metric', 'imperial']).optional(),
+      weightKg: z.number().min(20).max(350).optional(),
+      heightCm: z.number().min(80).max(260).optional(),
+      gender: z.enum(['female', 'male', 'non_binary', 'prefer_not_to_say']).optional(),
+    }),
+    assessment: z.record(
+      z.string(),
+      z.union([
+        z.string().max(600),
+        z.number(),
+        z.boolean(),
+        z.array(z.string().max(80)).max(12),
+      ]),
+    ),
+    availableExercises: z
+      .array(
+        z.object({
+          id: z.string().max(80),
+          name: z.string().max(120),
+          equipment: z.string().max(80),
+          requiredEquipment: z.array(z.string().max(40)).max(6).optional(),
+          difficulty: z.enum(['beginner', 'intermediate', 'advanced']),
+          category: z.string().max(40).optional(),
+          movementPattern: z.string().max(40).optional(),
+          prescriptionMode: z.enum(['reps', 'time', 'distance']).optional(),
+          recommendedRestSeconds: z.number().int().min(15).max(240).optional(),
+        }),
+      )
+      .min(1)
+      .max(40),
+  })
+  .superRefine((data, ctx) => {
+    const days = Number(data.assessment.daysPerWeek);
+    if (!Number.isInteger(days) || days < 2 || days > 5) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Training days per week must be selected (2–5 days).',
+      });
+    }
+    const mins = Number(data.assessment.minutesPerDay);
+    if (!Number.isFinite(mins) || mins < 10 || mins > 120) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Session time availability must be selected.',
+      });
+    }
+    const programKey =
+      typeof data.assessment.programKey === 'string' ? data.assessment.programKey : '';
+
+    if (programKey === 'full_body') {
+      for (const k of ['currentPushups', 'currentSquats', 'plankSeconds'] as const) {
+        const val = data.assessment[k];
+        if (typeof val !== 'number' || !Number.isFinite(val) || val < 0) {
+          ctx.addIssue({
+            code: 'custom',
+            message: 'Push-up, squat, and plank baselines are required for Full Body Workout.',
+          });
+          break;
+        }
+      }
+    } else if (REP_BENCHMARK_GOALS.has(data.goalId)) {
+      const current = data.assessment.currentMaxReps;
+      if (typeof current !== 'number' || !Number.isFinite(current) || current < 0) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'Current ability benchmark is required for this goal.',
+        });
+      }
+    }
+    if (data.goalId === 'pullups') {
+      const hang = data.assessment.deadHangSeconds;
+      if (typeof hang !== 'number' || !Number.isFinite(hang) || hang < 0) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'Dead-hang hold duration is required for Pull-ups.',
+        });
+      }
+    }
+    if (data.goalId === 'mobility') {
+      const tight = data.assessment.tightAreas;
+      if (!Array.isArray(tight) || tight.length === 0) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'Select at least one restricted area for Mobility.',
+        });
+      }
+    }
+    const target = data.assessment.targetPerformance;
+    if (typeof target !== 'string' || target.trim().length < 2) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Please provide your target focus before generating a plan.',
+      });
+    }
+  });
+
+const AdaptHistorySummarySchema = z.object({
+  previousWorkoutsCount: z.number().int().min(0).max(500),
+  recentSessions: z
+    .array(
+      z.object({
+        date: z.string().max(20),
+        dayTitle: z.string().max(100),
+        status: z.enum(['completed', 'partial', 'modified']),
+        difficultyRpe: z.number().int().min(1).max(10),
+        techniqueQuality: z.enum(['strict', 'mostly_good', 'fatigued_form', 'struggled']),
+        recoveryState: z.enum(['fresh', 'normal', 'sore', 'fatigued']),
+        painReported: z.boolean(),
+        completedSets: z.number().int().min(0).max(100),
+        totalSets: z.number().int().min(0).max(100),
+        skippedCount: z.number().int().min(0).max(30),
+        highlights: z.array(z.string().max(160)).max(6),
+      }),
+    )
+    .max(8),
+  personalBests: z
+    .array(
+      z.object({
+        name: z.string().max(100),
+        metricType: z.enum(['reps', 'time', 'distance']),
+        value: z.number().min(0).max(5000),
+        unit: z.string().max(20),
+      }),
+    )
+    .max(10),
+  reassessments: z
+    .array(
+      z.object({
+        date: z.string().max(20),
+        summary: z.string().max(220),
+      }),
+    )
+    .max(6),
+  consistency: z.object({
+    last14DaysLogged: z.number().int().min(0).max(60),
+    last28DaysLogged: z.number().int().min(0).max(120),
+    partialSessionsRecent: z.number().int().min(0).max(20),
+    missedSessionsEstimated: z.number().int().min(0).max(120),
+  }),
+});
+
+const AdaptSessionRequestSchema = z.object({
+  goalId: GoalIdSchema,
+  goalTitle: z.string().min(2).max(100),
+  planTitle: z.string().min(2).max(140),
+  difficulty: DifficultySchema.optional(),
+  equipment: z.array(z.string().max(40)).max(16).optional(),
+  allowedExerciseIds: z.array(z.string().max(80)).max(60).optional(),
+  completedSession: z.object({
+    dayTitle: z.string().max(140),
+    completedAsPlanned: z.boolean(),
+    completionStatus: z.enum(['completed', 'partial', 'modified']).optional(),
+    difficultyRpe: z.number().int().min(1).max(10),
+    techniqueQuality: z.enum(['strict', 'mostly_good', 'fatigued_form', 'struggled']),
+    recoveryState: z.enum(['fresh', 'normal', 'sore', 'fatigued']),
+    painReported: z.boolean(),
+    painNotes: z.string().max(500).optional(),
+    exercises: z
+      .array(
+        z.object({
+          name: z.string().max(120),
+          targetSets: z.number().int().min(1).max(12),
+          completedSets: z.number().int().min(0).max(12),
+          targetReps: z.string().max(40),
+          actualReps: z.string().max(80),
+        }),
+      )
+      .min(1)
+      .max(15),
+  }),
+  historySummary: AdaptHistorySummarySchema.optional(),
+  nextSession: z
+    .object({
+      id: z.string().max(80),
+      title: z.string().max(140),
+      exercises: z
+        .array(
+          z.object({
+            exerciseId: z.string().max(80),
+            name: z.string().max(120),
+            sets: z.number().int().min(1).max(10),
+            reps: z.string().max(40),
+            restSeconds: z.number().int().min(15).max(300),
+          }),
+        )
+        .max(12),
+    })
+    .nullable(),
+});
+
+const AdaptSessionResponseSchema = z.object({
+  headline: z.string().min(3).max(160),
+  explanation: z.string().min(8).max(800),
+  adjustmentType: z.enum([
+    'progress',
+    'maintain',
+    'deload',
+    'modify_for_recovery',
+    'safety_pause',
+  ]),
+  nextSessionGuidance: z.string().min(4).max(600),
+  recommendedChanges: z
+    .array(
+      z.object({
+        exerciseId: z.string().min(1).max(80),
+        newSets: z.number().int().min(1).max(6),
+        newReps: z.string().min(1).max(60),
+        newRestSeconds: z.number().int().min(15).max(240),
+        reason: z.string().min(3).max(300),
+      }),
+    )
+    .max(8),
+  seekProfessionalAdvice: z.boolean(),
+});
+
+const MONTH_BLOCK_SCHEMA = {
+  type: 'object',
+  properties: {
+    planTitle: { type: 'string' },
+    summary: { type: 'string' },
+    objectives: { type: 'array', items: { type: 'string' } },
+    recoveryConsiderations: { type: 'array', items: { type: 'string' } },
+    progressionCriteria: { type: 'array', items: { type: 'string' } },
+    safetyCaveat: { type: 'string' },
+    checkpoint: {
+      type: 'object',
+      properties: {
+        week: { type: 'integer' },
+        label: { type: 'string' },
+        guidance: { type: 'string' },
+      },
+      required: ['week', 'label', 'guidance'],
+    },
+    weeks: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          weekNumber: { type: 'integer' },
+          focus: { type: 'string' },
+          progressionFocus: { type: 'string' },
+          recoveryGuidance: { type: 'string' },
+          days: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                dayNumber: { type: 'integer' },
+                title: { type: 'string' },
+                sessionType: {
+                  type: 'string',
+                  enum: ['strength', 'skill', 'mobility', 'recovery'],
+                },
+                estimatedMinutes: { type: 'integer' },
+                coachingNote: { type: 'string' },
+                exercises: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      exerciseId: { type: 'string' },
+                      sets: { type: 'integer' },
+                      reps: { type: 'string' },
+                      restSeconds: { type: 'integer' },
+                      tempoNote: { type: 'string' },
+                    },
+                    required: ['exerciseId', 'sets', 'reps', 'restSeconds', 'tempoNote'],
+                  },
+                },
+              },
+              required: [
+                'dayNumber',
+                'title',
+                'sessionType',
+                'estimatedMinutes',
+                'coachingNote',
+                'exercises',
+              ],
+            },
+          },
+        },
+        required: ['weekNumber', 'focus', 'progressionFocus', 'recoveryGuidance', 'days'],
+      },
+    },
+  },
+  required: [
+    'planTitle',
+    'summary',
+    'objectives',
+    'recoveryConsiderations',
+    'progressionCriteria',
+    'safetyCaveat',
+    'checkpoint',
+    'weeks',
+  ],
+};
+
+const ADAPT_JSON_SCHEMA = {
+  type: 'object',
+  properties: {
+    headline: { type: 'string' },
+    explanation: { type: 'string' },
+    adjustmentType: {
+      type: 'string',
+      enum: ['progress', 'maintain', 'deload', 'modify_for_recovery', 'safety_pause'],
+    },
+    nextSessionGuidance: { type: 'string' },
+    recommendedChanges: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          exerciseId: { type: 'string' },
+          newSets: { type: 'integer' },
+          newReps: { type: 'string' },
+          newRestSeconds: { type: 'integer' },
+          reason: { type: 'string' },
+        },
+        required: ['exerciseId', 'newSets', 'newReps', 'newRestSeconds', 'reason'],
+      },
+    },
+    seekProfessionalAdvice: { type: 'boolean' },
+  },
+  required: [
+    'headline',
+    'explanation',
+    'adjustmentType',
+    'nextSessionGuidance',
+    'recommendedChanges',
+    'seekProfessionalAdvice',
+  ],
+};
+
+const SYSTEM_COACH_INSTRUCTION = `You are Kinetic Coach, a responsible evidence-informed personal fitness and movement coach.
+Strict coaching & safety rules:
+1. Build realistic, progressive training for the SINGLE selected goal only. Never merge unrelated goals.
+2. Distinguish actual current ability from desired target. Never assign advanced volume or daily max-effort training to a beginner.
+3. Include realistic pacing and recovery guidance — never prescribe failure training every day, even on Challenging difficulty.
+4. NEVER guarantee specific performance outcomes (e.g., never promise adding 10 push-ups in 30 days).
+5. Medical & anatomical boundaries:
+   - Never claim exercises diagnose medical conditions or structurally correct knock knees (genu valgum).
+   - Never claim exercises alter natural elbow carrying angle.
+   - Never guarantee exercises structurally rebuild flat feet (pes planus).
+   - Always frame Knee Support, Carrying Angle, and Flat Feet as general functional strength, mobility, balance, and movement comfort.
+6. Respect reported injuries/limitations, user's selected equipment, session length, difficulty, and recovery status.
+7. Only select exerciseId values from the provided availableExercises list. Use simple, everyday English.`;
+
+// Exact calendar helpers mirrored from src/lib/programDuration.ts so server.ts stays standalone for `node server.ts`.
+const WEEKDAY_SLOTS: Record<number, number[]> = {
+  2: [1, 4],
+  3: [1, 3, 5],
+  4: [1, 2, 4, 5],
+  5: [1, 2, 3, 5, 6],
+};
+
+function getTargetDaysForDuration(durationMonths: 1 | 2 | 3): 30 | 60 | 90 {
+  if (durationMonths === 3) return 90;
+  if (durationMonths === 2) return 60;
+  return 30;
+}
+
+function getStorageWeekCountForDuration(durationMonths: 1 | 2 | 3): 5 | 9 | 12 {
+  if (durationMonths === 3) return 12;
+  if (durationMonths === 2) return 9;
+  return 5;
+}
+
+function getWeekDaySpan(durationMonths: 1 | 2 | 3, weekNumber: number): {
+  startDay: number;
+  endDay: number;
+} {
+  const totalDays = getTargetDaysForDuration(durationMonths);
+  const startDay = (weekNumber - 1) * 7 + 1;
+  if (durationMonths === 3 && weekNumber === 12) {
+    return { startDay: 78, endDay: 90 };
+  }
+  return {
+    startDay,
+    endDay: Math.min(totalDays, startDay + 6),
+  };
+}
+
+function getProgramDaysForWeekBucket(
+  durationMonths: 1 | 2 | 3,
+  weekNumber: number,
+  daysPerWeek: number,
+): number[] {
+  const { startDay, endDay } = getWeekDaySpan(durationMonths, weekNumber);
+  const spanLength = endDay - startDay + 1;
+  const clampedPerWeek = Math.min(5, Math.max(2, Math.round(daysPerWeek)));
+
+  if (spanLength === 7) {
+    return (WEEKDAY_SLOTS[clampedPerWeek] || WEEKDAY_SLOTS[3]).map(
+      (offset) => startDay + offset - 1,
+    );
+  }
+  if (spanLength === 2) return [startDay];
+  if (spanLength === 4) return clampedPerWeek >= 3 ? [startDay, startDay + 2] : [startDay];
+  if (spanLength === 13) {
+    const firstWeekDays = (WEEKDAY_SLOTS[clampedPerWeek] || WEEKDAY_SLOTS[3]).map(
+      (offset) => startDay + offset - 1,
+    );
+    const tailOffsets =
+      clampedPerWeek >= 4 ? [8, 10, 12] : clampedPerWeek === 3 ? [8, 11] : [9];
+    const tailDays = tailOffsets
+      .map((offset) => startDay + offset - 1)
+      .filter((day) => day <= endDay);
+    return [...firstWeekDays, ...tailDays];
+  }
+  const count = Math.max(1, Math.min(spanLength, Math.round((spanLength / 7) * clampedPerWeek)));
+  const step = Math.max(1, Math.floor(spanLength / count));
+  const days: number[] = [];
+  for (let i = 0; i < count; i++) {
+    const candidate = startDay + i * step;
+    if (candidate <= endDay) days.push(candidate);
+  }
+  return days;
+}
+
+function getMonthWeekNumbers(durationMonths: 1 | 2 | 3, monthIndex: number): number[] {
+  if (durationMonths === 1) return [1, 2, 3, 4, 5];
+  if (durationMonths === 2) return monthIndex === 1 ? [1, 2, 3, 4] : [5, 6, 7, 8, 9];
+  if (monthIndex === 1) return [1, 2, 3, 4];
+  if (monthIndex === 2) return [5, 6, 7, 8];
+  return [9, 10, 11, 12];
+}
+
+function addDaysIso(startIso: string, offsetDays: number): string {
+  const [y, m, d] = startIso.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + offsetDays));
+  const yy = dt.getUTCFullYear();
+  const mm = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(dt.getUTCDate()).padStart(2, '0');
+  return `${yy}-${mm}-${dd}`;
+}
+
+type AllowedExerciseInput = {
+  id: string;
+  name: string;
+  equipment: string;
+  requiredEquipment?: string[];
+  difficulty: 'beginner' | 'intermediate' | 'advanced';
+  category?: string;
+  movementPattern?: string;
+  prescriptionMode?: 'reps' | 'time' | 'distance';
+  recommendedRestSeconds?: number;
+};
+
+/** Defense-in-depth server-side equipment & goal-specific functional-support filtering */
+function filterExercisesForServer(params: {
+  availableExercises: AllowedExerciseInput[];
+  selectedEquipment: string[];
+  goalId: string;
+}): AllowedExerciseInput[] {
+  const owned = new Set(
+    (params.selectedEquipment || []).map((e) => e.trim().toLowerCase()).filter(Boolean),
+  );
+  const noneOnly = owned.size === 0 || (owned.size === 1 && owned.has('none'));
+
+  let pool = params.availableExercises.filter((ex) => {
+    const reqs = ex.requiredEquipment || [];
+    if (reqs.length === 0) return true;
+    if (noneOnly) return false;
+    return reqs.every((req) => {
+      const normalized = req.trim().toLowerCase();
+      if (normalized === 'chair_or_bench' && ex.id === 'inverted-row') {
+        return owned.has('chair_or_bench') || owned.has('low_bar_rings');
+      }
+      return owned.has(normalized);
+    });
+  });
+
+  const goalSpecificSet = FUNCTIONAL_SUPPORT_EXERCISE_IDS[params.goalId];
+  if (goalSpecificSet) {
+    const scoped = pool.filter((ex) => goalSpecificSet.has(ex.id));
+    if (scoped.length > 0) pool = scoped;
+  }
+
+  return pool;
+}
+
+interface RawMonthBlock {
+  planTitle?: string;
+  summary?: string;
+  objectives?: string[];
+  recoveryConsiderations?: string[];
+  progressionCriteria?: string[];
+  safetyCaveat?: string;
+  checkpoint?: { week: number; label: string; guidance: string };
+  weeks?: {
+    weekNumber?: number;
+    focus?: string;
+    progressionFocus?: string;
+    recoveryGuidance?: string;
+    days?: {
+      dayNumber?: number;
+      title?: string;
+      sessionType?: string;
+      estimatedMinutes?: number;
+      coachingNote?: string;
+      exercises?: {
+        exerciseId?: string;
+        sets?: number;
+        reps?: string;
+        restSeconds?: number;
+        tempoNote?: string;
+      }[];
+    }[];
+  }[];
+}
+
+interface NormalizedWeek {
+  weekNumber: number;
+  focus: string;
+  progressionFocus: string;
+  recoveryGuidance: string;
+  days: {
+    dayNumber: number;
+    programDay: number;
+    weekDay: number;
+    scheduledDate: string;
+    title: string;
+    sessionType: 'strength' | 'skill' | 'mobility' | 'recovery';
+    estimatedMinutes: number;
+    coachingNote: string;
+    exercises: {
+      exerciseId: string;
+      sets: number;
+      reps: string;
+      restSeconds: number;
+      tempoNote: string;
+    }[];
+  }[];
+}
+
+interface NormalizedMonthBlock {
+  meta: RawMonthBlock;
+  weeks: NormalizedWeek[];
+  checkpoint: { week: number; label: string; guidance: string };
+}
+
+const VALID_SESSION_TYPES = new Set(['strength', 'skill', 'mobility', 'recovery']);
+
+const DIFFICULTY_DIRECTIVES: Record<'beginner' | 'normal' | 'challenging', string> = {
+  beginner: `Selected Difficulty: BEGINNER
+- Keep working sets gentle and confidence-building (2–3 sets, comfortable reps with 2–3 reps in reserve).
+- Give generous rest periods (60–105s between harder sets) and clear form cues in everyday English.
+- Prefer accessible variations and gradual week-to-week jumps.`,
+  normal: `Selected Difficulty: NORMAL
+- Balanced steady progression (3–4 sets on primary work, 1–2 clean reps in reserve).
+- Mix technique, volume, and recovery days across each week.
+- Use moderate rest periods (60–90s) and gentle week-over-week progression with consolidation weeks.`,
+  challenging: `Selected Difficulty: CHALLENGING
+- More demanding progressions, tighter tempo control, or slightly higher weekly volume for capable users (3–4 sets, 1–2 clean reps in reserve).
+- STILL NOT daily max-effort failure training! Keep recovery/consolidation days intact and respect tendon and joint recovery.`,
+};
+
+const GOAL_TRAINING_DIRECTIVES: Record<string, string> = {
+  pushups: `Goal-specific Push-ups logic:
+- Focus on pushing technique, pressing endurance, shoulder-blade control, and balanced progression from the user's current ability.
+- Treat currentMaxReps as a single peak test — regular working sets stay around 50–70% of max (or wall/incline/knee/slow-lower variations when currentMaxReps == 0).
+- Rotate session focus across each week (e.g., Technique/Control, Volume Build, Tempo/Pause & Upper-Back Support, Light Recovery/Mobility).`,
+
+  pullups: `Goal-specific Pull-ups logic:
+- Focus on grip endurance, shoulder-blade control, horizontal/vertical pulling strength, and steady tendon pacing.
+- Keep pulling volume strictly submaximal (50–65% of peak reps or assisted/negative/row/towel-row alternatives when currentMaxReps == 0).
+- Rotate session focus across each week (e.g., Hang & Scapular Prep, Row Strength, Eccentric/Assisted Pull Work, Grip & Upper-Back Recovery).
+- Respect gripComfort carefully (lower volume if tender).`,
+
+  knee_support: `Goal-specific Knee Support foundation (distinct 6-exercise lower-limb programme):
+- Use ONLY the provided 6 Knee Support exercises (lower-limb strength, hip/knee control, balance, and functional movement).
+- Keep the standardized 6-exercise structure consistent for this goal and difficulty — adjust sets, reps, hold times, and rest periods for Beginner/Normal/Challenging without arbitrarily removing exercises based on severity questions.
+- Never claim to diagnose medical conditions or structurally straighten knees (genu valgum). Keep coaching cues calm and supportive.`,
+
+  carrying_angle: `Goal-specific Carrying Angle foundation (distinct 6-exercise upper-limb programme):
+- Use ONLY the provided 6 Carrying Angle exercises (upper-limb strength, shoulder and arm control, and upper-body mobility).
+- Keep the standardized 6-exercise structure consistent for this goal and difficulty — adjust sets, reps, hold times, and rest periods for Beginner/Normal/Challenging without arbitrarily removing exercises based on severity questions.
+- Natural elbow carrying angle varies between people and cannot be altered by exercise. Never claim diagnosis or structural change.`,
+
+  flat_feet: `Goal-specific Flat Feet foundation (distinct 6-exercise foot & ankle programme):
+- Use ONLY the provided 6 Flat Feet exercises (foot and ankle strength, calf control, balance, and functional support).
+- Keep the standardized 6-exercise structure consistent for this goal and difficulty — adjust sets, reps, hold times, and rest periods for Beginner/Normal/Challenging without arbitrarily removing exercises based on severity questions.
+- Never claim to diagnose pes planus or guarantee structural arch correction. Keep coaching cues calm and supportive.`,
+
+  full_body: `Goal-specific Full Body Workout logic:
+- Use currentPushups, currentSquats, and plankSeconds separately to scale push, lower-body, and core volume.
+- Design genuinely distinct balanced sessions across each week mixing Push, Pull, Lower Body, Core, Balance, and Mobility.
+- Never repeat the exact same full workout list every day; let recovery days protect tired muscle groups.`,
+};
+
+function buildPriorMonthSummary(prevBlock: NormalizedMonthBlock, monthIndex: number): string {
+  const exerciseCounts = new Map<string, number>();
+  const setMinMax = new Map<string, { minSets: number; maxSets: number; sampleReps: string }>();
+
+  for (const w of prevBlock.weeks) {
+    for (const d of w.days) {
+      for (const ex of d.exercises) {
+        exerciseCounts.set(ex.exerciseId, (exerciseCounts.get(ex.exerciseId) || 0) + 1);
+        const existing = setMinMax.get(ex.exerciseId);
+        if (!existing) {
+          setMinMax.set(ex.exerciseId, {
+            minSets: ex.sets,
+            maxSets: ex.sets,
+            sampleReps: ex.reps,
+          });
+        } else {
+          existing.minSets = Math.min(existing.minSets, ex.sets);
+          existing.maxSets = Math.max(existing.maxSets, ex.sets);
+          existing.sampleReps = ex.reps;
+        }
+      }
+    }
+  }
+
+  const exercisesSummary = [...exerciseCounts.entries()]
+    .slice(0, 12)
+    .map(([id, count]) => {
+      const stats = setMinMax.get(id)!;
+      return `${id} (${count}x, ${stats.minSets}-${stats.maxSets} sets, last ${stats.sampleReps})`;
+    })
+    .join('; ');
+
+  const weekThemes = prevBlock.weeks
+    .map((w) => `W${w.weekNumber}: ${w.focus} [${w.progressionFocus}]`)
+    .join(' | ');
+
+  const weekSignatures = prevBlock.weeks
+    .map((w) => `W${w.weekNumber}:${w.days.map((d) => d.exercises.map((e) => e.exerciseId).join('+')).join('/')}`)
+    .slice(-2)
+    .join(' ; ');
+
+  return `Previous Month ${monthIndex} Summary (build forward from this — do NOT repeat verbatim):
+- Themes: ${weekThemes}
+- Exercises used: ${exercisesSummary}
+- Closing weeks pattern: ${weekSignatures}
+- Checkpoint reached: ${prevBlock.checkpoint.label} — ${prevBlock.checkpoint.guidance}`;
+}
+
+function validateAndNormalizeMonthBlock(params: {
+  raw: RawMonthBlock;
+  durationMonths: 1 | 2 | 3;
+  monthIndex: number;
+  expectedWeekNumbers: number[];
+  daysPerWeek: number;
+  minutesPerDay: number;
+  startDate: string;
+  goalId: string;
+  validExerciseIds: Set<string>;
+  checkVariation: boolean;
+  priorMonthSignature?: string;
+}): NormalizedMonthBlock {
+  const {
+    raw,
+    durationMonths,
+    monthIndex,
+    expectedWeekNumbers,
+    daysPerWeek,
+    minutesPerDay,
+    startDate,
+    goalId,
+    validExerciseIds,
+    checkVariation,
+    priorMonthSignature,
+  } = params;
+
+  const rawWeeks = Array.isArray(raw.weeks) ? raw.weeks : [];
+  if (rawWeeks.length !== expectedWeekNumbers.length) {
+    throw new Error(
+      `Month ${monthIndex} returned ${rawWeeks.length} weeks instead of ${expectedWeekNumbers.length}.`,
+    );
+  }
+
+  const targetDays = getTargetDaysForDuration(durationMonths);
+  const weekExerciseSignatures: string[] = [];
+
+  const normalizedWeeks: NormalizedWeek[] = rawWeeks.map((w, idx) => {
+    const weekNumber = expectedWeekNumbers[idx];
+    const expectedProgramDays = getProgramDaysForWeekBucket(
+      durationMonths,
+      weekNumber,
+      daysPerWeek,
+    );
+    const rawDays = Array.isArray(w.days) ? w.days : [];
+    if (rawDays.length !== expectedProgramDays.length) {
+      throw new Error(
+        `Week ${weekNumber} returned ${rawDays.length} sessions instead of ${expectedProgramDays.length}.`,
+      );
+    }
+
+    const days = rawDays.map((d, di) => {
+      const rawEx = Array.isArray(d.exercises) ? d.exercises : [];
+      if (rawEx.length === 0) {
+        throw new Error(`Week ${weekNumber} Session ${di + 1} contained no exercises.`);
+      }
+
+      const capped = rawEx.slice(0, 6);
+      for (const ex of capped) {
+        if (typeof ex.exerciseId !== 'string' || !validExerciseIds.has(ex.exerciseId)) {
+          throw new Error(
+            `Week ${weekNumber} Session ${di + 1} referenced unsupported or unavailable exercise "${String(ex.exerciseId || '')}".`,
+          );
+        }
+      }
+
+      const programDay = expectedProgramDays[di];
+      if (programDay < 1 || programDay > targetDays) {
+        throw new Error(`Week ${weekNumber} Session ${di + 1} fell outside ${targetDays} days.`);
+      }
+
+      const weekDay = ((programDay - 1) % 7) + 1;
+      const offsetDays = programDay - 1;
+      const sessionType =
+        typeof d.sessionType === 'string' && VALID_SESSION_TYPES.has(d.sessionType)
+          ? (d.sessionType as 'strength' | 'skill' | 'mobility' | 'recovery')
+          : 'strength';
+
+      return {
+        dayNumber: di + 1,
+        programDay,
+        weekDay,
+        scheduledDate: addDaysIso(startDate, offsetDays),
+        title: String(d.title || `Day ${programDay} Session`).trim().slice(0, 140),
+        sessionType,
+        estimatedMinutes: Math.min(
+          90,
+          Math.max(10, Math.round(Number(d.estimatedMinutes) || minutesPerDay)),
+        ),
+        coachingNote: String(
+          d.coachingNote || 'Focus on controlled technique and leave 1–2 clean reps in reserve.',
+        )
+          .trim()
+          .slice(0, 420),
+        exercises: capped.map((ex) => ({
+          exerciseId: String(ex.exerciseId),
+          sets: Math.min(6, Math.max(1, Math.round(Number(ex.sets) || 3))),
+          reps: String(ex.reps || '8–10 reps').trim().slice(0, 60),
+          restSeconds: Math.min(240, Math.max(15, Math.round(Number(ex.restSeconds) || 60))),
+          tempoNote: String(ex.tempoNote || 'Controlled tempo, steady breathing')
+            .trim()
+            .slice(0, 160),
+        })),
+      };
+    });
+
+    // Reject identical workouts across every session in full weeks when exercise pool permits variety
+    if (checkVariation && days.length >= 3) {
+      const signatures = new Set(
+        days.map((d) => d.exercises.map((e) => e.exerciseId).join(',')),
+      );
+      if (signatures.size < 2) {
+        throw new Error(`Week ${weekNumber} repeated identical exercises on every session.`);
+      }
+    }
+
+    weekExerciseSignatures.push(
+      days
+        .map((d) => d.exercises.map((e) => `${e.exerciseId}:${e.sets}x${e.reps}`).join(','))
+        .join('|'),
+    );
+
+    return {
+      weekNumber,
+      focus: String(w.focus || `Week ${weekNumber} Focus`).trim().slice(0, 140),
+      progressionFocus: String(
+        w.progressionFocus || 'Gradual progression while keeping strict technique.',
+      )
+        .trim()
+        .slice(0, 220),
+      recoveryGuidance: String(
+        w.recoveryGuidance || 'Take rest days between demanding sessions and prioritize sleep.',
+      )
+        .trim()
+        .slice(0, 220),
+      days,
+    };
+  });
+
+  // Ensure Month 2/3 actually progresses rather than blindly duplicating the prior month verbatim
+  if (priorMonthSignature && weekExerciseSignatures.length > 0 && checkVariation) {
+    const newSig = weekExerciseSignatures[0];
+    if (newSig === priorMonthSignature) {
+      throw new Error(
+        `Month ${monthIndex} repeated the previous month opening week verbatim without progression.`,
+      );
+    }
+  }
+
+  for (let i = 0; i < expectedWeekNumbers.length; i++) {
+    if (normalizedWeeks[i].weekNumber !== expectedWeekNumbers[i]) {
+      throw new Error(`Week ordering mismatch for ${goalId} month ${monthIndex}.`);
+    }
+  }
+
+  const lastWeekNumber = expectedWeekNumbers[expectedWeekNumbers.length - 1];
+  return {
+    meta: raw,
+    weeks: normalizedWeeks,
+    checkpoint: {
+      week: lastWeekNumber,
+      label: String(raw.checkpoint?.label || `Month ${monthIndex} Review`).slice(0, 80),
+      guidance: String(
+        raw.checkpoint?.guidance ||
+          'Review form consistency, comfort, and recovery before advancing.',
+      ).slice(0, 280),
+    },
+  };
+}
+
+async function generateMonthBlockWithRetry(params: {
+  ai: GoogleGenAI;
+  goalId: string;
+  goalTitle: string;
+  durationMonths: 1 | 2 | 3;
+  monthIndex: number;
+  expectedWeekNumbers: number[];
+  difficulty: 'beginner' | 'normal' | 'challenging';
+  profile: {
+    age: number;
+    experience: string;
+    equipment: string[];
+    weightKg?: number;
+    heightCm?: number;
+    gender?: string;
+  };
+  assessment: Record<string, unknown>;
+  availableExercises: AllowedExerciseInput[];
+  daysPerWeek: number;
+  minutesPerDay: number;
+  startDate: string;
+  validExerciseIds: Set<string>;
+  priorMonthSummary?: string;
+  priorMonthSignature?: string;
+}): Promise<NormalizedMonthBlock> {
+  const {
+    ai,
+    goalId,
+    goalTitle,
+    durationMonths,
+    monthIndex,
+    expectedWeekNumbers,
+    difficulty,
+    profile,
+    assessment,
+    availableExercises,
+    daysPerWeek,
+    minutesPerDay,
+    startDate,
+    validExerciseIds,
+    priorMonthSummary,
+    priorMonthSignature,
+  } = params;
+
+  const totalDays = getTargetDaysForDuration(durationMonths);
+  const weekSpecLines = expectedWeekNumbers
+    .map((wNum) => {
+      const span = getWeekDaySpan(durationMonths, wNum);
+      const sessionDays = getProgramDaysForWeekBucket(durationMonths, wNum, daysPerWeek);
+      const note =
+        span.endDay - span.startDay + 1 === 2
+          ? ' (final 2-day closing block ending on Day 30 — make it a light wrap-up/recovery session)'
+          : span.endDay - span.startDay + 1 === 4
+            ? ' (final 4-day closing block ending on Day 60 — keep light & restorative)'
+            : span.endDay - span.startDay + 1 === 13
+              ? ' (final 13-day closing block Days 78–90 — includes week 12 training plus closing taper ending Day 90)'
+              : '';
+      return `  - weekNumber ${wNum}: calendar Days ${span.startDay}–${span.endDay}, MUST have EXACTLY ${sessionDays.length} sessions (dayNumber 1..${sessionDays.length}, scheduled on Days ${sessionDays.join(', ')})${note}`;
+    })
+    .join('\n');
+
+  const phaseBrief =
+    monthIndex === 1
+      ? 'Month 1 (Foundation & Control): Establish crisp technique, sustainable volume, and steady movement confidence. Include a lighter consolidation/recovery week.'
+      : monthIndex === 2
+        ? 'Month 2 (Progressive Capacity): Progress clearly beyond Month 1 (modest rep, set, tempo, or variation step-ups) while keeping recovery balanced.'
+        : 'Month 3 (Strength & Endurance Integration): Build on Months 1–2 with refined control, repeatable quality sets, and a calm closing taper ending on Day 90.';
+
+  const directiveKey =
+    goalId in FUNCTIONAL_SUPPORT_EXERCISE_IDS
+      ? goalId === 'knee_alignment'
+        ? 'knee_support'
+        : goalId
+      : typeof assessment.programKey === 'string' && assessment.programKey in GOAL_TRAINING_DIRECTIVES
+        ? assessment.programKey
+        : goalId;
+  const goalDirective = GOAL_TRAINING_DIRECTIVES[directiveKey] || '';
+
+  const optionalStats = [
+    profile.weightKg ? `Weight: ${profile.weightKg} kg` : null,
+    profile.heightCm ? `Height: ${profile.heightCm} cm` : null,
+    profile.gender && profile.gender !== 'prefer_not_to_say' ? `Gender: ${profile.gender}` : null,
+  ]
+    .filter(Boolean)
+    .join('\n- ');
+
+  const compactExercises = availableExercises.map((e) => ({
+    id: e.id,
+    name: e.name,
+    difficulty: e.difficulty,
+    equipment: e.equipment,
+    category: e.category || 'support',
+    mode: e.prescriptionMode || 'reps',
+    restSec: e.recommendedRestSeconds || 60,
+  }));
+
+  const prompt = `Design Month ${monthIndex} of a ${durationMonths}-month (EXACTLY ${totalDays} calendar days) personalized plan strictly for "${goalTitle}" (${directiveKey}).
+
+Month phase mandate:
+${phaseBrief}
+
+${DIFFICULTY_DIRECTIVES[difficulty]}
+
+${goalDirective ? `${goalDirective}\n` : ''}${priorMonthSummary ? `\n${priorMonthSummary}\n` : ''}
+User profile:
+- Age: ${profile.age}
+- Experience: ${profile.experience}
+- Difficulty chosen: ${difficulty}
+- Equipment available: ${profile.equipment.length > 0 ? profile.equipment.join(', ') : 'bodyweight only'}${optionalStats ? `\n- ${optionalStats}` : ''}
+
+Assessment answers (treat peak max separately from everyday working sets):
+${JSON.stringify(assessment, null, 2)}
+
+Allowed exercises (ONLY use these exact exerciseId strings — NEVER invent IDs or pick unavailable equipment):
+${JSON.stringify(compactExercises)}
+
+EXACT REQUIRED SCHEDULE:
+Return EXACTLY ${expectedWeekNumbers.length} entries in "weeks":
+${weekSpecLines}
+
+Strict quality rules:
+- Vary exercise selection, sets, reps, or emphasis across sessions in each full week — do NOT copy identical workouts onto every day.
+- Keep each session realistic for ~${minutesPerDay} minutes (3–4 exercises on full sessions, 2–3 on light/recovery/closing sessions).
+- Use simple, everyday English in titles, coaching notes, and tempo notes.
+- Progress gradually across weeks and from the prior month summary (sets, reps, hold time, tempo, or harder variation from the allowed list).
+- Never prescribe max-effort failure training every day. Rest days occur between scheduled session days.
+- For Knee Support, Carrying Angle, and Flat Feet: strictly non-diagnostic functional strength, mobility, balance, and movement comfort — NEVER promise structural bone correction.
+- Do NOT promise guaranteed rep increases.`;
+
+  const checkVariation = availableExercises.length >= 4;
+  let lastErr: Error | null = null;
+
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const attemptInput =
+      attempt === 1
+        ? prompt
+        : `${prompt}\n\nRETRY CORRECTION (fix this exact issue): ${lastErr?.message || 'Ensure exact week counts, exact session counts per week, distinct workout combinations inside full weeks, progressive variation from the prior month, and ONLY exerciseId values from the allowed list.'}`;
+
+    try {
+      const interaction = await ai.interactions.create({
+        model: AI_MODEL,
+        system_instruction: SYSTEM_COACH_INSTRUCTION,
+        input: attemptInput,
+        generation_config: { thinking_level: 'minimal' },
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: MONTH_BLOCK_SCHEMA,
+        },
+      });
+
+      const rawText = interaction.output_text?.trim();
+      if (!rawText) {
+        throw new Error(`Empty response returned for Month ${monthIndex}.`);
+      }
+
+      const parsedRaw = JSON.parse(rawText) as RawMonthBlock;
+      return validateAndNormalizeMonthBlock({
+        raw: parsedRaw,
+        durationMonths,
+        monthIndex,
+        expectedWeekNumbers,
+        daysPerWeek,
+        minutesPerDay,
+        startDate,
+        goalId,
+        validExerciseIds,
+        checkVariation,
+        priorMonthSignature,
+      });
+    } catch (err) {
+      lastErr = err instanceof Error ? err : new Error(String(err));
+      if (/PERMISSION_DENIED|API_KEY_INVALID|403|401|RESOURCE_EXHAUSTED|429/i.test(lastErr.message)) {
+        throw lastErr;
+      }
+      if (attempt < 2) {
+        await new Promise((r) => setTimeout(r, 500));
+      }
+    }
+  }
+  throw lastErr || new Error(`Failed to generate valid Month ${monthIndex}.`);
+}
+
+const app = express();
+app.disable('x-powered-by');
+app.set('trust proxy', 1);
+app.use(express.json({ limit: '128kb' }));
+
+// Security headers for production compatibility
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  next();
+});
+
+app.get('/api/health', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({
+    ok: true,
+    version: APP_VERSION,
+    aiConfigured: Boolean(getGeminiClient()),
+  });
+});
+
+app.post('/api/ai/generate-plan', aiRateLimit, async (req, res) => {
+  const parsed = GeneratePlanRequestSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({
+      error: parsed.error.issues[0]?.message || 'Invalid or incomplete assessment input.',
+      details: parsed.error.issues.slice(0, 4).map((i) => i.message),
+      code: 'VALIDATION_ERROR',
+    });
+    return;
+  }
+
+  const ai = getGeminiClient();
+  if (!ai) {
+    res.status(503).json({
+      error: 'Plan generation service is unavailable right now. Please try again later.',
+      code: 'AI_UNAVAILABLE',
+    });
+    return;
+  }
+
+  const { goalId, goalTitle, durationMonths, profile, assessment } = parsed.data;
+  const targetDays = getTargetDaysForDuration(durationMonths);
+  const expectedTotalWeeks = getStorageWeekCountForDuration(durationMonths);
+  const difficulty: 'beginner' | 'normal' | 'challenging' =
+    parsed.data.difficulty ||
+    (assessment.difficulty === 'beginner' ||
+    assessment.difficulty === 'normal' ||
+    assessment.difficulty === 'challenging'
+      ? assessment.difficulty
+      : profile.experience === 'beginner'
+        ? 'beginner'
+        : profile.experience === 'advanced'
+          ? 'challenging'
+          : 'normal');
+  const selectedEquipment =
+    Array.isArray(assessment.equipment) && assessment.equipment.length > 0
+      ? assessment.equipment.map(String)
+      : profile.equipment;
+
+  const filteredExercises = filterExercisesForServer({
+    availableExercises: parsed.data.availableExercises,
+    selectedEquipment,
+    goalId,
+  });
+
+  if (filteredExercises.length === 0) {
+    res.status(400).json({
+      error: 'No exercises match your selected equipment. Update your equipment choices and try again.',
+      code: 'NO_COMPATIBLE_EXERCISES',
+    });
+    return;
+  }
+
+  const daysPerWeek = Math.min(5, Math.max(2, Number(assessment.daysPerWeek)));
+  const minutesPerDay = Math.min(90, Math.max(15, Number(assessment.minutesPerDay)));
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const startDate = parsed.data.startDate || todayIso;
+  const validExerciseIds = new Set(filteredExercises.map((e) => e.id));
+
+  try {
+    // STRICT SEQUENTIAL MULTI-MONTH GENERATION (Month 1 -> Month 2 -> Month 3)
+    const blocks: NormalizedMonthBlock[] = [];
+    let priorMonthSummary: string | undefined;
+    let priorMonthSignature: string | undefined;
+
+    for (let monthIndex = 1; monthIndex <= durationMonths; monthIndex++) {
+      const expectedWeekNumbers = getMonthWeekNumbers(durationMonths, monthIndex);
+      const block = await generateMonthBlockWithRetry({
+        ai,
+        goalId,
+        goalTitle,
+        durationMonths,
+        monthIndex,
+        expectedWeekNumbers,
+        difficulty,
+        profile: {
+          ...profile,
+          equipment: selectedEquipment,
+        },
+        assessment,
+        availableExercises: filteredExercises,
+        daysPerWeek,
+        minutesPerDay,
+        startDate,
+        validExerciseIds,
+        priorMonthSummary,
+        priorMonthSignature,
+      });
+      blocks.push(block);
+      priorMonthSummary = buildPriorMonthSummary(block, monthIndex);
+      const firstWk = block.weeks[0];
+      priorMonthSignature = firstWk
+        ? firstWk.days
+            .map((d) => d.exercises.map((e) => `${e.exerciseId}:${e.sets}x${e.reps}`).join(','))
+            .join('|')
+        : undefined;
+    }
+
+    const allWeeks = blocks.flatMap((b) => b.weeks).sort((a, b) => a.weekNumber - b.weekNumber);
+    if (allWeeks.length !== expectedTotalWeeks) {
+      throw new Error(
+        `Incomplete plan generated: got ${allWeeks.length}/${expectedTotalWeeks} blocks.`,
+      );
+    }
+
+    const firstMeta = blocks[0].meta;
+    const rawTitle = String(firstMeta.planTitle || '').trim();
+    const cleanedTitle = rawTitle
+      .replace(/\bMonth\s*\d+\s*[:\-–—]?\s*/gi, '')
+      .replace(/[\s:\-–—]+$/g, '')
+      .replace(/^[\s:\-–—]+/g, '')
+      .trim();
+    const overallPlanTitle = (
+      durationMonths > 1 || /month\s*1/i.test(rawTitle) || !cleanedTitle || cleanedTitle.length < 6
+        ? `${goalTitle} — ${targetDays}-Day ${difficulty.charAt(0).toUpperCase() + difficulty.slice(1)} Plan`
+        : cleanedTitle
+    ).slice(0, 150);
+
+    const firstMetaSummary = String(firstMeta.summary || '')
+      .trim()
+      .replace(/\bMonth\s*1\b/gi, `${targetDays}-day programme`)
+      .slice(0, 1100);
+
+    const plan = {
+      planTitle: overallPlanTitle,
+      summary: firstMetaSummary,
+      objectives: (firstMeta.objectives || []).slice(0, 6).map((s) => String(s).slice(0, 220)),
+      recoveryConsiderations: (firstMeta.recoveryConsiderations || [])
+        .slice(0, 6)
+        .map((s) => String(s).slice(0, 220)),
+      progressionCriteria: (firstMeta.progressionCriteria || [])
+        .slice(0, 6)
+        .map((s) => String(s).slice(0, 220)),
+      safetyCaveat: String(firstMeta.safetyCaveat || '')
+        .trim()
+        .slice(0, 700),
+      checkpoints: blocks.map((b) => b.checkpoint),
+      startDate,
+      totalDays: targetDays,
+      daysPerWeek,
+      difficulty,
+      weeks: allWeeks,
+    };
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ plan, source: 'ai' });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : 'Unexpected coaching API error';
+    console.error('Error in /api/ai/generate-plan:', message);
+    const isAuth = /PERMISSION_DENIED|API_KEY_INVALID|403|401/i.test(message);
+    const isQuota = /RESOURCE_EXHAUSTED|429/i.test(message);
+    res.status(isAuth ? 502 : isQuota ? 429 : 502).json({
+      error: isAuth
+        ? 'Plan creation is temporarily unavailable. Please try again shortly.'
+        : isQuota
+          ? 'Plan creation is busy right now. Please wait a moment and try again.'
+          : 'Could not build a valid complete programme right now. Your answers are saved — please try again.',
+      code: isAuth ? 'AI_AUTH_ERROR' : isQuota ? 'AI_QUOTA' : 'AI_ERROR',
+    });
+  }
+});
+
+app.post('/api/ai/adapt-session', aiRateLimit, async (req, res) => {
+  const parsed = AdaptSessionRequestSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({
+      error: 'Invalid workout feedback payload.',
+      details: parsed.error.issues.slice(0, 4).map((i) => i.message),
+      code: 'VALIDATION_ERROR',
+    });
+    return;
+  }
+
+  const ai = getGeminiClient();
+  if (!ai) {
+    res.status(503).json({
+      error:
+        'AI coaching service is unavailable right now. You can apply the local safety engine instead.',
+      code: 'AI_UNAVAILABLE',
+    });
+    return;
+  }
+
+  const nextExerciseMap = new Map(
+    (parsed.data.nextSession?.exercises || []).map((e) => [e.exerciseId, e]),
+  );
+  const goalFunctionalSet = FUNCTIONAL_SUPPORT_EXERCISE_IDS[parsed.data.goalId];
+  const allowedPoolSet =
+    parsed.data.allowedExerciseIds && parsed.data.allowedExerciseIds.length > 0
+      ? new Set(parsed.data.allowedExerciseIds)
+      : null;
+
+  const isPartialSession =
+    parsed.data.completedSession.completionStatus === 'partial' ||
+    !parsed.data.completedSession.completedAsPlanned;
+  const recentPartialCount = parsed.data.historySummary?.consistency.partialSessionsRecent ?? 0;
+  const missedSessionsCount = parsed.data.historySummary?.consistency.missedSessionsEstimated ?? 0;
+  const hasInsufficientHistory =
+    parsed.data.historySummary !== undefined &&
+    parsed.data.historySummary.previousWorkoutsCount === 0;
+  const isHighFatigue =
+    parsed.data.completedSession.difficultyRpe >= 9 ||
+    parsed.data.completedSession.techniqueQuality === 'struggled' ||
+    parsed.data.completedSession.recoveryState === 'fatigued';
+  const hasPain = parsed.data.completedSession.painReported;
+  const blockProgressionForHistory =
+    isPartialSession ||
+    recentPartialCount >= 2 ||
+    missedSessionsCount >= 2 ||
+    hasInsufficientHistory;
+
+  const parseRepRangeHigh = (raw: string): number | null => {
+    const nums = String(raw || '').match(/\d+(?:\.\d+)?/g);
+    if (!nums || nums.length === 0) return null;
+    const parsedNums = nums.map(Number).filter((n) => Number.isFinite(n) && n > 0);
+    if (parsedNums.length === 0) return null;
+    return Math.max(...parsedNums);
+  };
+  const isRepTargetIncrease = (baselineReps: string, proposedReps: string): boolean => {
+    const baseHigh = parseRepRangeHigh(baselineReps);
+    const propHigh = parseRepRangeHigh(proposedReps);
+    if (baseHigh === null || propHigh === null) return false;
+    return propHigh > baseHigh;
+  };
+
+  const prompt = `Review this completed workout and verified training history for goal "${parsed.data.goalTitle}" (${parsed.data.goalId}) in plan "${parsed.data.planTitle}" (difficulty: ${parsed.data.difficulty || 'normal'}, equipment: ${(parsed.data.equipment || ['none']).join(', ')}).
+Recommend a safe, evidence-based adjustment for the next scheduled session ONLY (do NOT change the goal or difficulty).
+
+Latest completed session:
+${JSON.stringify(parsed.data.completedSession, null, 2)}
+
+Verified training history (previous workouts, actual sets/reps/holds, personal bests, reassessments, consistency):
+${JSON.stringify(parsed.data.historySummary || { previousWorkoutsCount: 0, note: 'No prior history provided' }, null, 2)}
+
+Next scheduled session (null if final session of plan):
+${JSON.stringify(parsed.data.nextSession, null, 2)}
+
+Follow these scenario rules strictly:
+- Scenario E (Pain priority): If painReported is true, set adjustmentType to "safety_pause" or "modify_for_recovery", set seekProfessionalAdvice to true for sharp/persistent/joint discomfort, and NEVER increase sets, reps, or intensity.
+- Scenario F (Insufficient/no data): If previousWorkoutsCount is 0, keep adjustmentType "maintain" and do NOT invent trends or jump volume.
+- Scenario C (Incomplete/partial workouts): If completionStatus is "partial", completedAsPlanned is false, or partialSessionsRecent >= 2, do NOT progress load; hold steady ("maintain") or gently deload ("deload") if effort was high.
+- Scenario D (Missed sessions): If missedSessionsEstimated >= 2, use "maintain" for steady re-entry — never pile on extra volume to catch up.
+- Scenario B (Unchanged or high fatigue): If RPE >= 9, struggled/fatigued_form, or recoveryState is fatigued, set "deload" or "modify_for_recovery". If performance is steady at RPE 7-8, use "maintain".
+- Scenario A (Positive progress): Only choose "progress" when painReported is false, the session was completed as planned, techniqueQuality is "strict" or "mostly_good", RPE <= 6, recoveryState is "fresh" or "normal", and history supports readiness. Cap set increases at +1 set max per exercise.
+- Exercise IDs: Only include exerciseId values present in nextSession.exercises (return [] if nextSession is null).
+- Language: Plain everyday English. Mention only actual numbers from the payload — never fabricate progress or make medical/diagnostic claims for Knee Support, Carrying Angle, or Flat Feet.`;
+
+  try {
+    const interaction = await ai.interactions.create({
+      model: AI_MODEL,
+      system_instruction: SYSTEM_COACH_INSTRUCTION,
+      input: prompt,
+      generation_config: { thinking_level: 'minimal' },
+      store: false,
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: ADAPT_JSON_SCHEMA,
+      },
+    });
+
+    const rawText = interaction.output_text?.trim();
+    if (!rawText) {
+      res.status(502).json({
+        error: 'The AI coach returned an empty adaptation response.',
+        code: 'AI_EMPTY_RESPONSE',
+      });
+      return;
+    }
+
+    const rawParsed = JSON.parse(rawText);
+    const validated = AdaptSessionResponseSchema.safeParse(rawParsed);
+    if (!validated.success) {
+      console.error(
+        'Invalid /api/ai/adapt-session response shape:',
+        validated.error.issues.slice(0, 4),
+      );
+      res.status(502).json({
+        error: 'The AI coach returned an incomplete adjustment. You can apply local safety rules instead.',
+        code: 'AI_INVALID_RESPONSE',
+      });
+      return;
+    }
+
+    // Strict server-side safety guards (Scenarios A-F):
+    // 1. Pain always overrides progression.
+    // 2. High fatigue / RPE >= 9 / struggled form blocks progression and shifts to deload.
+    // 3. Partial sessions, repeated recent partials, missed sessions (>=2), or zero history block progression.
+    const aiRequestedProgress = validated.data.adjustmentType === 'progress';
+    let safeAdjustmentType = validated.data.adjustmentType;
+    let overrideReason: 'pain' | 'fatigue' | 'partial' | 'missed' | 'history' | null = null;
+
+    if (hasPain && safeAdjustmentType === 'progress') {
+      safeAdjustmentType = 'safety_pause';
+      overrideReason = 'pain';
+    } else if (isHighFatigue && safeAdjustmentType === 'progress') {
+      safeAdjustmentType = 'deload';
+      overrideReason = 'fatigue';
+    } else if (blockProgressionForHistory && safeAdjustmentType === 'progress') {
+      safeAdjustmentType = 'maintain';
+      if (isPartialSession || recentPartialCount >= 2) overrideReason = 'partial';
+      else if (missedSessionsCount >= 2) overrideReason = 'missed';
+      else overrideReason = 'history';
+    }
+
+    // 4. Only allow valid IDs from nextSession AND goal/equipment pool, and cap workload jumps.
+    const safeChanges = validated.data.recommendedChanges
+      .filter((change) => {
+        if (!nextExerciseMap.has(change.exerciseId)) return false;
+        if (goalFunctionalSet && !goalFunctionalSet.has(change.exerciseId)) return false;
+        if (allowedPoolSet && !allowedPoolSet.has(change.exerciseId)) return false;
+        return true;
+      })
+      .map((change) => {
+        const baseline = nextExerciseMap.get(change.exerciseId)!;
+        const maxAllowedSets =
+          safeAdjustmentType === 'progress'
+            ? Math.min(6, baseline.sets + 1)
+            : baseline.sets;
+        const cappedSets = Math.min(maxAllowedSets, Math.max(1, change.newSets));
+        const cappedRest =
+          hasPain || safeAdjustmentType === 'safety_pause' || safeAdjustmentType === 'deload'
+            ? Math.max(baseline.restSeconds, Math.min(240, change.newRestSeconds))
+            : Math.min(240, Math.max(20, change.newRestSeconds));
+        const safeReps =
+          safeAdjustmentType === 'safety_pause'
+            ? baseline.reps
+            : (hasPain || isHighFatigue) && isRepTargetIncrease(baseline.reps, change.newReps)
+              ? baseline.reps
+              : safeAdjustmentType === 'maintain' && isRepTargetIncrease(baseline.reps, change.newReps)
+                ? baseline.reps
+                : change.newReps;
+        return {
+          ...change,
+          newSets: cappedSets,
+          newReps: safeReps,
+          newRestSeconds: cappedRest,
+        };
+      });
+
+    // Drop progression changes whenever safety guard downgraded AI "progress" to "maintain"/"deload"/"safety_pause".
+    // Also drop no-op entries where sets, reps, and rest exactly match the baseline session.
+    const dropAllForSafetyOverride =
+      aiRequestedProgress &&
+      (overrideReason === 'partial' || overrideReason === 'missed' || overrideReason === 'history');
+
+    const finalChanges = dropAllForSafetyOverride
+      ? []
+      : safeChanges.filter((change) => {
+          const baseline = nextExerciseMap.get(change.exerciseId);
+          if (!baseline) return false;
+          return (
+            change.newSets !== baseline.sets ||
+            change.newReps.trim().toLowerCase() !== baseline.reps.trim().toLowerCase() ||
+            change.newRestSeconds !== baseline.restSeconds
+          );
+        });
+
+    let finalHeadline = validated.data.headline;
+    let finalExplanation = validated.data.explanation;
+    let finalGuidance = validated.data.nextSessionGuidance;
+    if (overrideReason === 'missed') {
+      finalHeadline = 'Steady re-entry after missed sessions';
+      finalExplanation = `There are ${missedSessionsCount} earlier scheduled sessions still unchecked. Keeping your next session steady protects consistency without piling on extra workload.`;
+      finalGuidance = 'Complete the planned sets with crisp control before increasing reps or sets.';
+    } else if (overrideReason === 'partial') {
+      finalHeadline = 'Holding load steady after partial session';
+      finalExplanation = 'Because recent planned sets were incomplete, workload stays steady so you can consolidate your current base first.';
+      finalGuidance = 'Focus on finishing all planned sets cleanly before stepping up.';
+    } else if (overrideReason === 'history') {
+      finalHeadline = 'Baseline session logged — holding steady';
+      finalExplanation = 'With no prior workout history to establish a trend yet, the next session stays as planned to confirm consistency.';
+      finalGuidance = 'Log your completed reps or hold times cleanly again next session.';
+    } else if (overrideReason === 'fatigue') {
+      finalHeadline = 'Workload kept conservative for recovery';
+      finalExplanation = 'High effort, fatigued recovery, or struggled form signals you should consolidate rather than progress load.';
+      finalGuidance = 'Take generous rest and leave clean reps in reserve next session.';
+    } else if (overrideReason === 'pain') {
+      finalHeadline = 'Paused progression due to reported pain';
+      finalExplanation = 'Because discomfort or pain was noted, progression is paused. Stop any aggravating movement and seek professional advice if symptoms persist.';
+      finalGuidance = 'Keep the next session strictly light and pain-free or take extra rest.';
+    }
+
+    const isActionable = finalChanges.length > 0 && Boolean(parsed.data.nextSession);
+    const adaptation = {
+      ...validated.data,
+      headline: finalHeadline,
+      explanation: finalExplanation,
+      nextSessionGuidance: finalGuidance,
+      adjustmentType: safeAdjustmentType,
+      recommendedChanges: finalChanges,
+      seekProfessionalAdvice: overrideReason === 'pain' ? true : validated.data.seekProfessionalAdvice,
+      ...(isActionable ? { status: 'pending' as const } : {}),
+      targetDayId: parsed.data.nextSession?.id,
+    };
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ adaptation, source: 'ai' });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : 'Unexpected coaching API error';
+    console.error('Error in /api/ai/adapt-session:', message);
+    res.status(502).json({
+      error:
+        'Unable to compute AI adaptation right now. You can apply local safety coaching rules instead.',
+      code: 'AI_ERROR',
+    });
+  }
+});
+
+// Unknown API routes return clean JSON 404
+app.all('/api/*', (_req, res) => {
+  res.status(404).json({ error: 'API route not found' });
+});
+
+async function startServer(): Promise<void> {
+  const isProd = process.env.NODE_ENV === 'production';
+
+  const httpServer = http.createServer(app);
+
+  if (!isProd) {
+    const { createServer } = await import('vite');
+    const hmrDisabled = process.env.DISABLE_HMR === 'true';
+    const vite = await createServer({
+      server: {
+        middlewareMode: true,
+        hmr: hmrDisabled ? false : { server: httpServer },
+        ws: { server: httpServer },
+      },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(__dirname, 'dist');
+    app.use((req, res, next) => {
+      if (
+        req.path === '/' ||
+        req.path === '/index.html' ||
+        req.path === '/sw.js' ||
+        req.path === '/registerSW.js' ||
+        req.path === '/manifest.webmanifest'
+      ) {
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      }
+      next();
+    });
+
+    app.use(
+      express.static(distDir, {
+        index: false,
+        maxAge: '7d',
+        setHeaders(res, filePath) {
+          if (
+            filePath.endsWith('index.html') ||
+            filePath.endsWith('sw.js') ||
+            filePath.endsWith('registerSW.js') ||
+            filePath.endsWith('.webmanifest')
+          ) {
+            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+          }
+        },
+      }),
+    );
+
+    app.get('*', (_req, res) => {
+      const indexHtml = path.join(distDir, 'index.html');
+      if (fs.existsSync(indexHtml)) {
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+        res.sendFile(indexHtml);
+      } else {
+        res.status(503).send('Application build not found.');
+      }
+    });
+  }
+
+  httpServer.listen(PORT, '0.0.0.0', () => {
+    console.log(`Kinetic Coach server listening on http://0.0.0.0:${PORT}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Failed to start server:', err);
+  process.exit(1);
+});

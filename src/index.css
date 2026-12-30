@@ -1,0 +1,360 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Bricolage Grotesque", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+:root {
+  --kc-bg: #F4F7F5;
+  --kc-surface: #FFFFFF;
+  --kc-surface-muted: #ECF1EE;
+  --kc-border: #DCE4DF;
+  --kc-border-strong: #C2D0C8;
+  --kc-ink: #0F1A17;
+  --kc-ink-muted: #465752;
+  --kc-accent: #0D7A5F;
+  --kc-accent-hover: #0A624C;
+  --kc-accent-soft: #E5F3EE;
+  --kc-accent-text: #0A624C;
+  --kc-accent-on: #FFFFFF;
+  --kc-accent-stroke: #0D7A5F;
+  --kc-accent-stroke-soft: rgba(13, 122, 95, 0.16);
+  --kc-joint-fill: #F4F7F5;
+  --kc-chart-grid: rgba(15, 26, 23, 0.10);
+  --kc-chart-axis: #465752;
+  --kc-chart-primary: #0D7A5F;
+  --kc-chart-secondary: #1D4ED8;
+}
+
+.dark {
+  --kc-bg: #0A1110;
+  --kc-surface: #121D1B;
+  --kc-surface-muted: #192825;
+  --kc-border: #243632;
+  --kc-border-strong: #324A45;
+  --kc-ink: #F1F5F3;
+  --kc-ink-muted: #9CB0A9;
+  --kc-accent: #10B981;
+  --kc-accent-hover: #059669;
+  --kc-accent-soft: rgba(16, 185, 129, 0.14);
+  --kc-accent-text: #5EEAD4;
+  --kc-accent-on: #04241C;
+  --kc-accent-stroke: #34D399;
+  --kc-accent-stroke-soft: rgba(52, 211, 153, 0.18);
+  --kc-joint-fill: #121D1B;
+  --kc-chart-grid: rgba(241, 245, 243, 0.10);
+  --kc-chart-axis: #9CB0A9;
+  --kc-chart-primary: #34D399;
+  --kc-chart-secondary: #60A5FA;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    width: 100%;
+    max-width: 100%;
+    background-color: var(--kc-bg);
+    color: var(--kc-ink);
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+    -webkit-tap-highlight-color: transparent;
+    overscroll-behavior-x: none;
+    overscroll-behavior-y: none;
+  }
+
+  body {
+    width: 100%;
+    max-width: 100%;
+    background-color: var(--kc-bg);
+    color: var(--kc-ink);
+    touch-action: manipulation;
+    overflow-wrap: break-word;
+    overscroll-behavior-x: none;
+  }
+
+  #root {
+    width: 100%;
+    max-width: 100%;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: var(--font-display);
+  }
+
+  /* Prevent accidental double-tap zoom on controls without breaking accessible zoom */
+  button, a, select, input, textarea, [role="button"] {
+    touch-action: manipulation;
+  }
+
+  /* Optical compensation for light ink on dark surfaces */
+  .dark body {
+    letter-spacing: 0.008em;
+  }
+
+  /* High-contrast focus ring accessibility (WCAG 2.2 AA) */
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible,
+  summary:focus-visible,
+  [role="button"]:focus-visible,
+  [role="tab"]:focus-visible,
+  [tabindex]:focus-visible {
+    outline: 2px solid var(--kc-accent-stroke);
+    outline-offset: 2px;
+  }
+
+  .pb-safe {
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+
+  .pt-safe {
+    padding-top: env(safe-area-inset-top, 0px);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+}
+
+/* Skip link for keyboard and screen-reader users */
+.skip-link {
+  position: absolute;
+  left: -9999px;
+  top: 0;
+  z-index: 100;
+  background: #0D7A5F;
+  color: #FFFFFF;
+  padding: 0.625rem 1rem;
+  font-size: 0.875rem;
+  font-weight: 600;
+  border-radius: 0 0 0.75rem 0;
+}
+.skip-link:focus {
+  left: 0;
+}
+
+/* Restrained, reduced-motion-safe screen and modal transitions */
+@keyframes kineticFadeIn {
+  from { opacity: 0.01; }
+  to { opacity: 1; }
+}
+
+@keyframes kineticBackdropIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes kineticSheetIn {
+  from {
+    opacity: 0.01;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.kinetic-screen-enter {
+  animation: kineticFadeIn 160ms ease-out backwards;
+}
+
+.kinetic-backdrop-enter {
+  animation: kineticBackdropIn 160ms ease-out backwards;
+}
+
+.kinetic-sheet-enter {
+  animation: kineticSheetIn 200ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.text-balance {
+  text-wrap: balance;
+}
+
+/* Clean disclosure styling for expandable secondary education sections */
+details > summary {
+  list-style: none;
+}
+details > summary::-webkit-details-marker {
+  display: none;
+}
+
+/* Quiet mobile horizontal scrollbars for tab strips */
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Unlayered so Tailwind v4 text-sm utilities cannot drop mobile controls below 16px (prevents iOS focus auto-zoom) */
+@media (max-width: 639px) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+  select,
+  textarea {
+    font-size: 16px;
+  }
+}
+
+/* Unified animated exercise demonstration system (pauses cleanly when workout is paused) */
+.ex-demo-paused * {
+  animation-play-state: paused !important;
+}
+
+@keyframes exPressDown {
+  0%, 100% { transform: translateY(0); }
+  45%, 55% { transform: translateY(22px); }
+}
+
+@keyframes exSlowLower {
+  0% { transform: translateY(0); }
+  70% { transform: translateY(22px); }
+  85% { transform: translateY(22px); opacity: 0.92; }
+  100% { transform: translateY(0); }
+}
+
+@keyframes exScapGlide {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(7px); }
+}
+
+@keyframes exPullUp {
+  0%, 100% { transform: translateY(0); }
+  45%, 55% { transform: translateY(-30px); }
+}
+
+@keyframes exHangBreath {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(3px); }
+}
+
+@keyframes exNegativePull {
+  0% { transform: translateY(-30px); }
+  15% { transform: translateY(-30px); }
+  80% { transform: translateY(0); }
+  100% { transform: translateY(-30px); }
+}
+
+@keyframes exRowPull {
+  0%, 100% { transform: translateY(0); }
+  45%, 55% { transform: translateY(-20px); }
+}
+
+@keyframes exSquatDown {
+  0%, 100% { transform: translateY(0); }
+  45%, 55% { transform: translateY(24px); }
+}
+
+@keyframes exKneeDip {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(10px); }
+}
+
+@keyframes exBridgeLift {
+  0%, 100% { transform: translateY(0); }
+  45%, 55% { transform: translateY(-20px); }
+}
+
+@keyframes exIsometricHold {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.88; transform: scale(0.992); }
+}
+
+@keyframes exCalfRise {
+  0%, 100% { transform: translateY(0); }
+  45%, 55% { transform: translateY(-16px); }
+}
+
+@keyframes exClamOpen {
+  0%, 100% { transform: rotate(0deg); }
+  45%, 55% { transform: rotate(-28deg); }
+}
+
+@keyframes exDeadBugArm {
+  0%, 100% { transform: rotate(0deg); }
+  45%, 55% { transform: rotate(-58deg); }
+}
+
+@keyframes exDeadBugLeg {
+  0%, 100% { transform: rotate(0deg); }
+  45%, 55% { transform: rotate(52deg); }
+}
+
+@keyframes exForearmCurl {
+  0%, 100% { transform: rotate(0deg); }
+  45%, 55% { transform: rotate(-88deg); }
+}
+
+@keyframes exExtRot {
+  0%, 100% { transform: rotate(0deg); }
+  45%, 55% { transform: rotate(-42deg); }
+}
+
+@keyframes exArchDome {
+  0%, 100% { d: path("M 74 150 Q 158 142 238 150"); }
+  45%, 55% { d: path("M 74 150 Q 158 118 238 150"); }
+}
+
+@keyframes exBigToeLift {
+  0%, 100% { transform: rotate(0deg); }
+  25%, 35% { transform: rotate(-22deg); }
+}
+
+@keyframes exSmallToesLift {
+  0%, 50%, 100% { transform: rotate(0deg); }
+  72%, 82% { transform: rotate(-18deg); }
+}
+
+@keyframes exLungeRock {
+  0%, 100% { transform: translateX(0); }
+  45%, 55% { transform: translateX(16px); }
+}
+
+@keyframes exOpenBook {
+  0%, 100% { transform: rotate(0deg); }
+  45%, 55% { transform: rotate(-118deg); }
+}
+
+@keyframes exPulseRing {
+  0%, 100% { transform: scale(1); opacity: 0.45; }
+  50% { transform: scale(1.38); opacity: 0.1; }
+}
+
+.ex-press-down { animation: exPressDown 2.6s ease-in-out infinite; }
+.ex-slow-lower { animation: exSlowLower 3.8s ease-in-out infinite; }
+.ex-scap-glide { animation: exScapGlide 2.2s ease-in-out infinite; }
+.ex-pull-up { animation: exPullUp 2.8s ease-in-out infinite; }
+.ex-hang-breath { animation: exHangBreath 3.4s ease-in-out infinite; }
+.ex-negative-pull { animation: exNegativePull 4s ease-in-out infinite; }
+.ex-row-pull { animation: exRowPull 2.6s ease-in-out infinite; }
+.ex-squat-down { animation: exSquatDown 2.8s ease-in-out infinite; }
+.ex-knee-dip { animation: exKneeDip 2.6s ease-in-out infinite; }
+.ex-bridge-lift { animation: exBridgeLift 2.8s ease-in-out infinite; }
+.ex-isometric { animation: exIsometricHold 2.6s ease-in-out infinite; transform-origin: center; }
+.ex-calf-rise { animation: exCalfRise 2.5s ease-in-out infinite; }
+.ex-clam-open { animation: exClamOpen 2.8s ease-in-out infinite; }
+.ex-deadbug-arm { animation: exDeadBugArm 3.2s ease-in-out infinite; }
+.ex-deadbug-leg { animation: exDeadBugLeg 3.2s ease-in-out infinite; }
+.ex-forearm-curl { animation: exForearmCurl 3s ease-in-out infinite; }
+.ex-ext-rot { animation: exExtRot 2.6s ease-in-out infinite; }
+.ex-arch-dome { animation: exArchDome 2.8s ease-in-out infinite; }
+.ex-big-toe { animation: exBigToeLift 3.8s ease-in-out infinite; }
+.ex-small-toes { animation: exSmallToesLift 3.8s ease-in-out infinite; }
+.ex-lunge-rock { animation: exLungeRock 3s ease-in-out infinite; }
+.ex-open-book { animation: exOpenBook 3.4s ease-in-out infinite; }
+.ex-pulse-ring { animation: exPulseRing 2.6s ease-in-out infinite; transform-box: fill-box; transform-origin: center; }

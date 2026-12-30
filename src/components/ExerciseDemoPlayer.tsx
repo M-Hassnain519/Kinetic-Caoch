@@ -1,0 +1,232 @@
+import React, { Component, Suspense, lazy, useEffect, useState } from 'react';
+import { Pause, Play, RotateCcw } from 'lucide-react';
+import {
+  CAMERA_PRESET_LABELS,
+  getExercise3DSpec,
+  type CameraPresetKey,
+} from '../data/exercise3dRegistry';
+import { ExerciseVisual } from './ExerciseVisual';
+import type { VisualAssetKey } from '../types/fitness';
+
+const Exercise3DCanvas = lazy(() => import('./three/Exercise3DCanvas'));
+
+const SPEED_OPTIONS = [0.5, 1, 1.5] as const;
+
+interface ErrorBoundaryState {
+  hasError: boolean;
+}
+
+class CanvasErrorBoundary extends Component<
+  { fallback: React.ReactNode; children: React.ReactNode },
+  ErrorBoundaryState
+> {
+  state: ErrorBoundaryState = { hasError: false };
+
+  static getDerivedStateFromError(): ErrorBoundaryState {
+    return { hasError: true };
+  }
+
+  render() {
+    if (this.state.hasError) return this.props.fallback;
+    return this.props.children;
+  }
+}
+
+export interface ExerciseDemoPlayerProps {
+  exerciseId: string;
+  alt: string;
+  visualKey: VisualAssetKey;
+  /** External pause sync (e.g., Workout Player paused state) */
+  paused?: boolean;
+  compact?: boolean;
+  aspectClass?: string;
+  fallbackText?: string;
+}
+
+function useDocumentTheme(): 'light' | 'dark' {
+  const [theme, setTheme] = useState<'light' | 'dark'>(() =>
+    typeof document !== 'undefined' && document.documentElement.classList.contains('dark')
+      ? 'dark'
+      : 'light',
+  );
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const root = document.documentElement;
+    const observer = new MutationObserver(() => {
+      setTheme(root.classList.contains('dark') ? 'dark' : 'light');
+    });
+    observer.observe(root, { attributes: true, attributeFilter: ['class'] });
+    return () => observer.disconnect();
+  }, []);
+
+  return theme;
+}
+
+export const ExerciseDemoPlayer: React.FC<ExerciseDemoPlayerProps> = ({
+  exerciseId,
+  alt,
+  visualKey,
+  paused: externalPaused = false,
+  compact = false,
+  aspectClass = 'aspect-[4/3] sm:aspect-[16/10]',
+  fallbackText,
+}) => {
+  const spec = getExercise3DSpec(exerciseId);
+  const theme = useDocumentTheme();
+
+  const [localPaused, setLocalPaused] = useState(false);
+  const [speedIdx, setSpeedIdx] = useState(1); // 1x default
+  const [cameraPreset, setCameraPreset] = useState<CameraPresetKey>(
+    spec?.cameraPreset || 'threeQuarter',
+  );
+  const [replayToken, setReplayToken] = useState(0);
+  const [phaseLabel, setPhaseLabel] = useState<string>('Ready');
+  const [webglFailed, setWebglFailed] = useState(false);
+
+  // Sync camera preset when switching exercises
+  useEffect(() => {
+    if (spec) {
+      setCameraPreset(spec.cameraPreset);
+      setPhaseLabel('Ready');
+      setLocalPaused(false);
+    }
+  }, [exerciseId, spec]);
+
+  const effectivePaused = externalPaused || localPaused;
+  const speed = SPEED_OPTIONS[speedIdx];
+
+  const fallback2D = (
+    <div className="relative w-full h-full">
+      <ExerciseVisual
+        visualKey={visualKey}
+        exerciseId={exerciseId}
+        alt={alt}
+        paused={effectivePaused}
+        aspectClass="w-full h-full"
+        fallbackText={fallbackText}
+      />
+      <span className="absolute top-2 left-2 rounded-md bg-slate-900/75 px-2 py-0.5 text-[10px] font-medium text-white">
+        2D view
+      </span>
+    </div>
+  );
+
+  // If no 3D spec exists or WebGL failed/unavailable, render honest 2D fallback
+  if (!spec || webglFailed) {
+    return (
+      <div className="space-y-1.5">
+        <div
+          className={`relative w-full overflow-hidden rounded-2xl border border-slate-200 dark:border-slate-800 ${aspectClass}`}
+        >
+          {fallback2D}
+        </div>
+      </div>
+    );
+  }
+
+  const handleCycleSpeed = () => {
+    setSpeedIdx((prev) => (prev + 1) % SPEED_OPTIONS.length);
+  };
+
+  return (
+    <div className="space-y-2">
+      <div
+        className={`relative w-full overflow-hidden rounded-2xl border border-slate-200 bg-[#eef2f1] dark:border-slate-800 dark:bg-[#0f161a] ${aspectClass}`}
+      >
+        <CanvasErrorBoundary fallback={fallback2D}>
+          <Suspense
+            fallback={
+              <div className="flex h-full w-full flex-col items-center justify-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                <div className="h-5 w-5 rounded-full border-2 border-teal-500/30 border-t-teal-600 animate-spin" />
+                <span>Loading 3D form demo…</span>
+              </div>
+            }
+          >
+            <Exercise3DCanvas
+              exerciseId={exerciseId}
+              paused={effectivePaused}
+              speed={speed}
+              cameraPreset={cameraPreset}
+              replayToken={replayToken}
+              theme={theme}
+              onPhaseChange={setPhaseLabel}
+              onWebGLError={() => setWebglFailed(true)}
+            />
+          </Suspense>
+        </CanvasErrorBoundary>
+
+        {/* Minimal static top-left movement phase label (no blur, no pulsing dot) */}
+        <div className="pointer-events-none absolute top-2.5 left-2.5 max-w-[78%] rounded-md bg-white/90 px-2.5 py-1 text-[11px] font-semibold text-slate-800 shadow-sm dark:bg-slate-900/90 dark:text-slate-100">
+          {effectivePaused ? 'Paused' : phaseLabel}
+        </div>
+
+        {/* Subtle 3D label top-right */}
+        <div className="pointer-events-none absolute top-2.5 right-2.5 rounded-md bg-teal-700/90 px-2 py-0.5 text-[10px] font-semibold tracking-wide text-white">
+          3D
+        </div>
+      </div>
+
+      {/* Unified compact bottom control bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 dark:border-slate-800 dark:bg-slate-900">
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => setLocalPaused((v) => !v)}
+            className="inline-flex h-7 items-center gap-1 rounded-lg bg-slate-100 px-2 text-xs font-medium text-slate-800 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
+            aria-label={effectivePaused ? 'Play 3D demonstration' : 'Pause 3D demonstration'}
+          >
+            {effectivePaused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
+            {!compact && <span>{effectivePaused ? 'Play' : 'Pause'}</span>}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setReplayToken((n) => n + 1)}
+            className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+            aria-label="Replay demonstration"
+            title="Replay"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={handleCycleSpeed}
+            className="inline-flex h-7 items-center rounded-lg bg-slate-100 px-2 text-xs font-semibold tabular-nums text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+            aria-label={`Playback speed ${speed}x`}
+          >
+            {speed}×
+          </button>
+        </div>
+
+        {/* Camera angle selector */}
+        <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Camera angles">
+          {spec.availableCameras.map((cam) => {
+            const active = cameraPreset === cam;
+            return (
+              <button
+                key={cam}
+                type="button"
+                onClick={() => setCameraPreset(cam)}
+                className={`h-7 rounded-lg px-2 text-[11px] font-medium transition-colors ${
+                  active
+                    ? 'bg-teal-600 text-white'
+                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
+                }`}
+              >
+                {CAMERA_PRESET_LABELS[cam]}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {!compact && (
+        <p className="px-0.5 text-[11px] leading-snug text-slate-500 dark:text-slate-400">
+          {spec.cue} · Drag to rotate
+        </p>
+      )}
+    </div>
+  );
+};

@@ -1,0 +1,124 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user fitness profile, preferences, equipment, and active goal selections isolated per owner.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "maxLength": 100 },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "age": { "type": "integer" },
+        "weightKg": { "type": "number", "description": "Optional body weight in kilograms (20-350)" },
+        "heightCm": { "type": "number", "description": "Optional height in centimeters (80-260)" },
+        "gender": { "type": "string", "enum": ["female", "male", "non_binary", "prefer_not_to_say"] },
+        "onboardingCompleted": { "type": "boolean" },
+        "experience": { "type": "string", "enum": ["beginner", "intermediate", "advanced"] },
+        "equipment": { "type": "array", "description": "Max 12 equipment identifiers" },
+        "preferredDaysPerWeek": { "type": "integer" },
+        "preferredMinutesPerDay": { "type": "integer" },
+        "language": { "type": "string", "maxLength": 20 },
+        "units": { "type": "string", "enum": ["metric", "imperial"] },
+        "theme": { "type": "string", "enum": ["light", "dark", "system"] },
+        "activeGoals": { "type": "array", "description": "Max 8 GoalId strings" },
+        "photoAssessmentConsent": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "displayName", "age", "experience", "units", "theme", "photoAssessmentConsent", "updatedAt"]
+    },
+    "Assessment": {
+      "title": "Assessment",
+      "description": "Goal-specific assessment responses collected before generating a personalized plan.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "goalId": { "type": "string", "enum": ["pushups", "pullups", "lower_body", "core", "knee_alignment", "carrying_angle", "flat_feet", "mobility"] },
+        "durationMonths": { "type": "integer" },
+        "answers": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "goalId", "durationMonths", "answers", "createdAt"]
+    },
+    "TrainingPlan": {
+      "title": "TrainingPlan",
+      "description": "Independent multi-month training plan containing weeks, daily schedules, and safety notes.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "goalId": { "type": "string", "enum": ["pushups", "pullups", "lower_body", "core", "knee_alignment", "carrying_angle", "flat_feet", "mobility"] },
+        "goalTitle": { "type": "string", "maxLength": 100 },
+        "planTitle": { "type": "string", "maxLength": 160 },
+        "durationMonths": { "type": "integer" },
+        "summary": { "type": "string", "maxLength": 1200 },
+        "safetyCaveat": { "type": "string", "maxLength": 800 },
+        "source": { "type": "string", "enum": ["ai", "local_engine"] },
+        "status": { "type": "string", "enum": ["active", "completed", "paused"] },
+        "objectives": { "type": "array" },
+        "recoveryConsiderations": { "type": "array" },
+        "progressionCriteria": { "type": "array" },
+        "checkpoints": { "type": "array" },
+        "weeks": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "goalId", "goalTitle", "planTitle", "durationMonths", "source", "status", "weeks", "createdAt", "updatedAt"]
+    },
+    "WorkoutLog": {
+      "title": "WorkoutLog",
+      "description": "Completed daily workout session log, post-workout feedback, and adaptive adjustment note.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "goalId": { "type": "string", "enum": ["pushups", "pullups", "lower_body", "core", "knee_alignment", "carrying_angle", "flat_feet", "mobility"] },
+        "planId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "weekNumber": { "type": "integer" },
+        "dayId": { "type": "string", "maxLength": 128 },
+        "dayTitle": { "type": "string", "maxLength": 160 },
+        "durationSeconds": { "type": "integer" },
+        "exercises": { "type": "array" },
+        "feedback": { "type": "object" },
+        "adaptation": { "type": "object" },
+        "bestNumericRep": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "goalId", "planId", "weekNumber", "dayId", "dayTitle", "durationSeconds", "exercises", "feedback", "createdAt"]
+    },
+    "CoachingNotification": {
+      "title": "CoachingNotification",
+      "description": "Coaching updates, checkpoint reminders, and adaptive plan change explanations.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "goalId": { "type": "string", "maxLength": 40 },
+        "title": { "type": "string", "maxLength": 140 },
+        "body": { "type": "string", "maxLength": 800 },
+        "kind": { "type": "string", "enum": ["adaptation", "checkpoint", "safety", "system"] },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "body", "kind", "read", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile and preferences isolated strictly to the authenticated owner (docId == 'profile')."
+    },
+    "/users/{userId}/assessments/{assessmentId}": {
+      "schema": { "$ref": "#/entities/Assessment" },
+      "description": "Per-goal assessment records belonging strictly to the authenticated user."
+    },
+    "/users/{userId}/plans/{planId}": {
+      "schema": { "$ref": "#/entities/TrainingPlan" },
+      "description": "Independent multi-month training plans owned strictly by the authenticated user."
+    },
+    "/users/{userId}/workouts/{workoutId}": {
+      "schema": { "$ref": "#/entities/WorkoutLog" },
+      "description": "Completed workout session logs and feedback owned strictly by the authenticated user."
+    },
+    "/users/{userId}/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/CoachingNotification" },
+      "description": "Coaching notifications owned strictly by the authenticated user."
+    }
+  }
+}
