@@ -675,35 +675,93 @@ const DIFFICULTY_DIRECTIVES: Record<'beginner' | 'normal' | 'challenging', strin
 const GOAL_TRAINING_DIRECTIVES: Record<string, string> = {
   pushups: `Goal-specific Push-ups logic:
 - Focus on pushing technique, pressing endurance, shoulder-blade control, and balanced progression from the user's current ability.
-- Treat currentMaxReps as a single peak test — regular working sets stay around 50–70% of max (or wall/incline/knee/slow-lower variations when currentMaxReps == 0).
+- Respect formVariation directly: if "wall" start with wall-pushup; if "incline" start with incline-pushup; if "knee" start with knee-pushup; if "standard" lead with strict-pushup / pause-pushup.
+- Treat currentMaxReps as a single peak test — regular working sets stay around 50–70% of max (or accessible wall/incline/knee variations when currentMaxReps == 0).
 - Rotate session focus across each week (e.g., Technique/Control, Volume Build, Tempo/Pause & Upper-Back Support, Light Recovery/Mobility).`,
 
   pullups: `Goal-specific Pull-ups logic:
 - Focus on grip endurance, shoulder-blade control, horizontal/vertical pulling strength, and steady tendon pacing.
-- Keep pulling volume strictly submaximal (50–65% of peak reps or assisted/negative/row/towel-row alternatives when currentMaxReps == 0).
-- Rotate session focus across each week (e.g., Hang & Scapular Prep, Row Strength, Eccentric/Assisted Pull Work, Grip & Upper-Back Recovery).
-- Respect gripComfort carefully (lower volume if tender).`,
+- Respect pullAbility directly: if "hang_only" lead with dead-hang/scapular-pullup/row work; if "assisted" use band-assisted/inverted-row; if "negative" use negative-pullup/top-hold; if "strict" use strict-pullup/chin-up.
+- Use deadHangSeconds to set dead-hang hold duration at ~55–75% of peak (clamped safely 10–45s in Month 1).
+- Keep pulling volume strictly submaximal (50–65% of peak reps). Respect gripComfort carefully (lower sets & longer rest if "tender" or "mild_tightness").`,
 
   knee_support: `Goal-specific Knee Support foundation (distinct 6-exercise lower-limb programme):
 - Use ONLY the provided 6 Knee Support exercises (lower-limb strength, hip/knee control, balance, and functional movement).
-- Keep the standardized 6-exercise structure consistent for this goal and difficulty — adjust sets, reps, hold times, and rest periods for Beginner/Normal/Challenging without arbitrarily removing exercises based on severity questions.
+- Keep the standardized 6-exercise structure consistent for this goal and difficulty — adjust sets, reps, hold times, and rest periods using dailyComfort, functionalLimitations, symptoms, clinicalEvaluation, and activityHistory without removing exercises.
+- When dailyComfort is "sensitive" or clinicalEvaluation is "not_yet", start gently (2–3 sets, shorter holds, +15s rest, calm non-diagnostic cues).
 - Never claim to diagnose medical conditions or structurally straighten knees (genu valgum). Keep coaching cues calm and supportive.`,
 
   carrying_angle: `Goal-specific Carrying Angle foundation (distinct 6-exercise upper-limb programme):
 - Use ONLY the provided 6 Carrying Angle exercises (upper-limb strength, shoulder and arm control, and upper-body mobility).
-- Keep the standardized 6-exercise structure consistent for this goal and difficulty — adjust sets, reps, hold times, and rest periods for Beginner/Normal/Challenging without arbitrarily removing exercises based on severity questions.
+- Keep the standardized 6-exercise structure consistent for this goal and difficulty — adjust sets, reps, hold times, and rest periods using elbowComfort, elbowSymptoms, clinicalEvaluation, and trainingBackground without removing exercises.
+- When elbowComfort is "tender" or clinicalEvaluation is "not_yet", start gently (2–3 sets, shorter holds, +15s rest).
 - Natural elbow carrying angle varies between people and cannot be altered by exercise. Never claim diagnosis or structural change.`,
 
   flat_feet: `Goal-specific Flat Feet foundation (distinct 6-exercise foot & ankle programme):
 - Use ONLY the provided 6 Flat Feet exercises (foot and ankle strength, calf control, balance, and functional support).
-- Keep the standardized 6-exercise structure consistent for this goal and difficulty — adjust sets, reps, hold times, and rest periods for Beginner/Normal/Challenging without arbitrarily removing exercises based on severity questions.
+- Keep the standardized 6-exercise structure consistent for this goal and difficulty — adjust sets, reps, hold times, and rest periods using footComfort, footSymptoms, clinicalEvaluation, and dailyLoad without removing exercises.
+- When footComfort is "sensitive" or clinicalEvaluation is "not_yet", start gently (2–3 sets, shorter holds, +15s rest).
 - Never claim to diagnose pes planus or guarantee structural arch correction. Keep coaching cues calm and supportive.`,
 
   full_body: `Goal-specific Full Body Workout logic:
-- Use currentPushups, currentSquats, and plankSeconds separately to scale push, lower-body, and core volume.
+- Use currentPushups, currentSquats, and plankSeconds separately to scale push, lower-body, and core volume/holds.
+- Honor trainingFocus: "balanced_strength" balances push/lower/pull/core; "stamina" uses slightly shorter rest and steady reps; "mobility_core" puts core/mobility/balance early; "joint_friendly" keeps sets conservative with generous rest.
 - Design genuinely distinct balanced sessions across each week mixing Push, Pull, Lower Body, Core, Balance, and Mobility.
 - Never repeat the exact same full workout list every day; let recovery days protect tired muscle groups.`,
 };
+
+function isConservativeAssessment(
+  difficulty: 'beginner' | 'normal' | 'challenging',
+  assessment: Record<string, unknown>,
+): boolean {
+  if (difficulty === 'beginner') return true;
+  const grip = String(assessment.gripComfort || '').toLowerCase();
+  const comfort = String(
+    assessment.dailyComfort || assessment.elbowComfort || assessment.footComfort || '',
+  ).toLowerCase();
+  const clinical = String(assessment.clinicalEvaluation || '').toLowerCase();
+  const pain = String(assessment.painOrLimitations || '').trim().toLowerCase();
+  return (
+    grip === 'tender' ||
+    comfort === 'sensitive' ||
+    comfort === 'tender' ||
+    clinical === 'not_yet' ||
+    (pain.length > 0 && pain !== 'none')
+  );
+}
+
+function buildPersonalisationDigest(assessment: Record<string, unknown>): string {
+  const fields: [string, unknown][] = [
+    ['Push-up starting variation (formVariation)', assessment.formVariation],
+    ['Pull-up ability (pullAbility)', assessment.pullAbility],
+    ['Peak benchmark reps (currentMaxReps)', assessment.currentMaxReps],
+    ['Dead hang max seconds (deadHangSeconds)', assessment.deadHangSeconds],
+    ['Grip comfort (gripComfort)', assessment.gripComfort],
+    ['Full-body push-ups baseline (currentPushups)', assessment.currentPushups],
+    ['Full-body squats baseline (currentSquats)', assessment.currentSquats],
+    ['Full-body plank hold sec (plankSeconds)', assessment.plankSeconds],
+    ['Full-body focus (trainingFocus)', assessment.trainingFocus],
+    ['Knee daily comfort (dailyComfort)', assessment.dailyComfort],
+    ['Knee limitations (functionalLimitations)', assessment.functionalLimitations],
+    ['Knee symptoms (symptoms)', assessment.symptoms],
+    ['Elbow comfort (elbowComfort)', assessment.elbowComfort],
+    ['Elbow symptoms (elbowSymptoms)', assessment.elbowSymptoms],
+    ['Foot comfort (footComfort)', assessment.footComfort],
+    ['Foot symptoms (footSymptoms)', assessment.footSymptoms],
+    ['Clinical check status (clinicalEvaluation)', assessment.clinicalEvaluation],
+    ['Activity / load background', assessment.activityHistory || assessment.trainingBackground || assessment.dailyLoad],
+    ['Personal target (targetPerformance)', assessment.targetPerformance],
+    ['Pain / limitations note (painOrLimitations)', assessment.painOrLimitations],
+  ];
+  return fields
+    .filter(([, v]) => {
+      if (v === undefined || v === null || v === '') return false;
+      if (Array.isArray(v)) return v.length > 0;
+      return true;
+    })
+    .map(([label, v]) => `- ${label}: ${Array.isArray(v) ? v.join(', ') : String(v)}`)
+    .join('\n');
+}
 
 function buildPriorMonthSummary(prevBlock: NormalizedMonthBlock, monthIndex: number): string {
   const exerciseCounts = new Map<string, number>();
@@ -765,6 +823,7 @@ function validateAndNormalizeMonthBlock(params: {
   validExerciseIds: Set<string>;
   checkVariation: boolean;
   priorMonthSignature?: string;
+  conservativeWorkload?: boolean;
 }): NormalizedMonthBlock {
   const {
     raw,
@@ -778,6 +837,7 @@ function validateAndNormalizeMonthBlock(params: {
     validExerciseIds,
     checkVariation,
     priorMonthSignature,
+    conservativeWorkload = false,
   } = params;
 
   const rawWeeks = Array.isArray(raw.weeks) ? raw.weeks : [];
@@ -810,7 +870,8 @@ function validateAndNormalizeMonthBlock(params: {
         throw new Error(`Week ${weekNumber} Session ${di + 1} contained no exercises.`);
       }
 
-      const capped = rawEx.slice(0, 6);
+      const maxExercisesForSession = minutesPerDay <= 20 ? 3 : minutesPerDay >= 40 ? 5 : 4;
+      const capped = rawEx.slice(0, maxExercisesForSession);
       for (const ex of capped) {
         if (typeof ex.exerciseId !== 'string' || !validExerciseIds.has(ex.exerciseId)) {
           throw new Error(
@@ -831,6 +892,9 @@ function validateAndNormalizeMonthBlock(params: {
           ? (d.sessionType as 'strength' | 'skill' | 'mobility' | 'recovery')
           : 'strength';
 
+      const maxSetsAllowed = conservativeWorkload ? 4 : 6;
+      const minRestAllowed = conservativeWorkload ? 45 : 20;
+
       return {
         dayNumber: di + 1,
         programDay,
@@ -849,9 +913,9 @@ function validateAndNormalizeMonthBlock(params: {
           .slice(0, 420),
         exercises: capped.map((ex) => ({
           exerciseId: String(ex.exerciseId),
-          sets: Math.min(6, Math.max(1, Math.round(Number(ex.sets) || 3))),
+          sets: Math.min(maxSetsAllowed, Math.max(1, Math.round(Number(ex.sets) || 3))),
           reps: String(ex.reps || '8–10 reps').trim().slice(0, 60),
-          restSeconds: Math.min(240, Math.max(15, Math.round(Number(ex.restSeconds) || 60))),
+          restSeconds: Math.min(240, Math.max(minRestAllowed, Math.round(Number(ex.restSeconds) || 60))),
           tempoNote: String(ex.tempoNote || 'Controlled tempo, steady breathing')
             .trim()
             .slice(0, 160),
@@ -1019,6 +1083,15 @@ async function generateMonthBlockWithRetry(params: {
     restSec: e.recommendedRestSeconds || 60,
   }));
 
+  const personalisationDigest = buildPersonalisationDigest(assessment);
+  const conservativeWorkload = isConservativeAssessment(difficulty, assessment);
+  const sessionSizeRule =
+    minutesPerDay <= 20
+      ? `2–3 exercises per session (compact ~${minutesPerDay} min sessions)`
+      : minutesPerDay >= 40
+        ? `4–5 exercises on full sessions, 3 on light/recovery/closing sessions (~${minutesPerDay} min)`
+        : `3–4 exercises on full sessions, 2–3 on light/recovery/closing sessions (~${minutesPerDay} min)`;
+
   const prompt = `Design Month ${monthIndex} of a ${durationMonths}-month (EXACTLY ${totalDays} calendar days) personalized plan strictly for "${goalTitle}" (${directiveKey}).
 
 Month phase mandate:
@@ -1033,7 +1106,10 @@ User profile:
 - Difficulty chosen: ${difficulty}
 - Equipment available: ${profile.equipment.length > 0 ? profile.equipment.join(', ') : 'bodyweight only'}${optionalStats ? `\n- ${optionalStats}` : ''}
 
-Assessment answers (treat peak max separately from everyday working sets):
+Key personalisation signals (MUST visibly steer exercise selection, starting sets/reps/holds, rest, and coaching notes):
+${personalisationDigest || '- Use starting defaults for selected difficulty.'}
+
+Full assessment answers (treat peak max separately from everyday working sets):
 ${JSON.stringify(assessment, null, 2)}
 
 Allowed exercises (ONLY use these exact exerciseId strings — NEVER invent IDs or pick unavailable equipment):
@@ -1045,10 +1121,10 @@ ${weekSpecLines}
 
 Strict quality rules:
 - Vary exercise selection, sets, reps, or emphasis across sessions in each full week — do NOT copy identical workouts onto every day.
-- Keep each session realistic for ~${minutesPerDay} minutes (3–4 exercises on full sessions, 2–3 on light/recovery/closing sessions).
+- Keep each session realistic for ~${minutesPerDay} minutes: ${sessionSizeRule}.
 - Use simple, everyday English in titles, coaching notes, and tempo notes.
 - Progress gradually across weeks and from the prior month summary (sets, reps, hold time, tempo, or harder variation from the allowed list).
-- Never prescribe max-effort failure training every day. Rest days occur between scheduled session days.
+- Never prescribe max-effort failure training every day. Rest days occur between scheduled session days.${conservativeWorkload ? '\n- Conservative safety bound: keep working sets <= 4 and rest >= 45s because difficulty is beginner or sensitivity/pain/tender-grip was noted.' : ''}
 - For Knee Support, Carrying Angle, and Flat Feet: strictly non-diagnostic functional strength, mobility, balance, and movement comfort — NEVER promise structural bone correction.
 - Do NOT promise guaranteed rep increases.`;
 
@@ -1093,6 +1169,7 @@ Strict quality rules:
         validExerciseIds,
         checkVariation,
         priorMonthSignature,
+        conservativeWorkload,
       });
     } catch (err) {
       lastErr = err instanceof Error ? err : new Error(String(err));

@@ -30,6 +30,7 @@ import { findAssessmentForProgram, GOAL_ASSESSMENT_FLOWS } from '../data/assessm
 import { getExerciseById } from '../data/exercises';
 import { GOAL_CATALOG, GOAL_CATALOG_BY_KEY } from '../data/goalVisuals';
 import { GoalCard } from '../components/GoalCard';
+import { ActivityCalendar } from '../components/ActivityCalendar';
 import {
   classifyWorkoutStatus,
   computeExercisePerformanceComparisons,
@@ -38,6 +39,7 @@ import {
   computeWorkoutBestRepsOnly,
   formatMetricValue,
   inferExerciseMetric,
+  parseStrictActualValue,
   resolveWorkoutAdaptationDecision,
   summarizeWorkoutExercises,
 } from '../lib/workoutMetrics';
@@ -135,7 +137,11 @@ function formatStartingSummary(
     };
   }
   if (key === 'knee_support') {
-    const label = resolveOptionLabel(key, 'kneeComfort', a.kneeComfort || a.comfortLevel);
+    const label = resolveOptionLabel(
+      key,
+      'dailyComfort',
+      a.dailyComfort || a.kneeComfort || a.comfortLevel,
+    );
     return { display: label || 'Baseline saved', numericStart: null };
   }
   if (key === 'carrying_angle') {
@@ -143,7 +149,7 @@ function formatStartingSummary(
     return { display: label || 'Baseline saved', numericStart: null };
   }
   if (key === 'flat_feet') {
-    const label = resolveOptionLabel(key, 'archComfort', a.archComfort);
+    const label = resolveOptionLabel(key, 'footComfort', a.footComfort || a.archComfort);
     return { display: label || 'Baseline saved', numericStart: null };
   }
   return { display: 'Baseline saved', numericStart: null };
@@ -230,6 +236,8 @@ export const ProgressScreen: React.FC = () => {
   } = useApp();
 
   const [activityPeriod, setActivityPeriod] = useState<ActivityPeriod>('weekly');
+  const [goalFilter, setGoalFilter] = useState<'all' | 'active'>('all');
+  const [selectedExerciseSeriesKey, setSelectedExerciseSeriesKey] = useState<string | null>(null);
   const [decisionBusy, setDecisionBusy] = useState(false);
   const [decisionFeedback, setDecisionFeedback] = useState<string | null>(null);
   const [showReassessForm, setShowReassessForm] = useState(false);
@@ -249,15 +257,19 @@ export const ProgressScreen: React.FC = () => {
     return map;
   }, [plans]);
 
-  // Default to the user's first active goal so Progress immediately opens on relevant data
+  // Default to the user's first active goal (preferring one with logged workouts)
   const initialGoalKey = useMemo<AssessmentProgramKey>(() => {
-    const active = plans.find((p) => p.status === 'active');
-    if (active) {
-      const match = GOAL_CATALOG.find((g) => matchesProgramPlan(active, g.key));
+    const activePlans = plans.filter((p) => p.status === 'active');
+    const activeWithLogs = activePlans.find((p) =>
+      workouts.some((w) => matchesProgramWorkout(w, GOAL_CATALOG.find((g) => matchesProgramPlan(p, g.key))?.key || 'pushups', plansById)),
+    );
+    const chosen = activeWithLogs || activePlans[0];
+    if (chosen) {
+      const match = GOAL_CATALOG.find((g) => matchesProgramPlan(chosen, g.key));
       if (match) return match.key;
     }
     return 'pushups';
-  }, [plans]);
+  }, [plans, workouts, plansById]);
 
   const [selectedGoalKey, setSelectedGoalKey] = useState<AssessmentProgramKey>(initialGoalKey);
 
@@ -279,6 +291,18 @@ export const ProgressScreen: React.FC = () => {
     const now = new Date();
     const start = new Date(now.getFullYear(), now.getMonth(), 1);
     return workouts.filter((w) => new Date(w.createdAt) >= start).length;
+  }, [workouts]);
+
+  const activeDaysTotal = useMemo(() => {
+    const set = new Set<string>();
+    for (const w of workouts) {
+      const dt = new Date(w.createdAt);
+      if (Number.isNaN(dt.getTime())) continue;
+      set.add(
+        `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`,
+      );
+    }
+    return set.size;
   }, [workouts]);
 
   // Weekly (last 6 weeks) & Monthly (last 6 months) activity buckets
@@ -362,6 +386,18 @@ export const ProgressScreen: React.FC = () => {
     });
   }, [plans, workouts, plansById]);
 
+  const activeGoalCardsCount = useMemo(
+    () => perGoalCards.filter((c) => c.activePlan?.status === 'active').length,
+    [perGoalCards],
+  );
+
+  const visibleGoalCards = useMemo(() => {
+    if (goalFilter === 'active' && activeGoalCardsCount > 0) {
+      return perGoalCards.filter((c) => c.activePlan?.status === 'active');
+    }
+    return perGoalCards;
+  }, [perGoalCards, goalFilter, activeGoalCardsCount]);
+
   // Selected goal detailed analytics
   const selectedGoal = GOAL_CATALOG_BY_KEY[selectedGoalKey] || GOAL_CATALOG[0];
 
@@ -407,6 +443,87 @@ export const ProgressScreen: React.FC = () => {
     () => computeExercisePerformanceComparisons(selectedWorkoutsAsc),
     [selectedWorkoutsAsc],
   );
+
+  // Unit-separated chronological series per exercise for interactive performance chart
+  const exerciseSeriesList = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        key: string;
+        exerciseId: string;
+        name: string;
+        metricType: 'reps' | 'time' | 'distance';
+        unit: string;
+        points: { date: string; fullDate: string; value: number; rpe: number }[];
+        best: number;
+      }
+    >();
+
+    for (const w of selectedWorkoutsAsc) {
+      const shortDate = new Date(w.createdAt).toLocaleDateString(undefined, {
+        month: 'short',
+        day: 'numeric',
+      });
+      const fullDate = new Date(w.createdAt).toLocaleDateString(undefined, {
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+      });
+      for (const ex of w.exercises || []) {
+        if (ex.skipped) continue;
+        const { metricType, unit } = inferExerciseMetric(ex);
+        if (metricType === 'unknown') continue;
+
+        let sessionBest: number | null = null;
+        let resolvedUnit = unit;
+        for (const s of ex.sets || []) {
+          if (!s.completed) continue;
+          const val = parseStrictActualValue(s.actualReps, s.actualValue);
+          if (val === null) continue;
+          if (metricType === 'reps' && !Number.isInteger(val)) continue;
+          if (sessionBest === null || val > sessionBest) {
+            sessionBest = val;
+            resolvedUnit = s.unit || unit;
+          }
+        }
+        if (sessionBest === null) continue;
+        const key = `${ex.exerciseId}::${metricType}`;
+        const existing = map.get(key);
+        if (!existing) {
+          map.set(key, {
+            key,
+            exerciseId: ex.exerciseId,
+            name: ex.name,
+            metricType,
+            unit: resolvedUnit,
+            points: [{ date: shortDate, fullDate, value: sessionBest, rpe: w.feedback.difficultyRpe }],
+            best: sessionBest,
+          });
+        } else {
+          existing.points.push({
+            date: shortDate,
+            fullDate,
+            value: sessionBest,
+            rpe: w.feedback.difficultyRpe,
+          });
+          if (sessionBest > existing.best) existing.best = sessionBest;
+        }
+      }
+    }
+
+    return Array.from(map.values()).sort(
+      (a, b) => b.points.length - a.points.length || a.name.localeCompare(b.name),
+    );
+  }, [selectedWorkoutsAsc]);
+
+  const activeExerciseSeries = useMemo(() => {
+    if (exerciseSeriesList.length === 0) return null;
+    if (selectedExerciseSeriesKey) {
+      const match = exerciseSeriesList.find((s) => s.key === selectedExerciseSeriesKey);
+      if (match) return match;
+    }
+    return exerciseSeriesList[0];
+  }, [exerciseSeriesList, selectedExerciseSeriesKey]);
 
   const goalConsistency = useMemo(
     () => computeGoalConsistency(selectedWorkoutsAsc, selectedActivePlan),
@@ -528,23 +645,38 @@ export const ProgressScreen: React.FC = () => {
     }
   };
 
-  const currentPerfDisplay = useMemo(() => {
-    if (selectedGoal.isNumeric) {
-      if (bestLoggedNumeric !== null) return `${bestLoggedNumeric} ${selectedGoal.unit || 'reps'}`;
-      if (selectedWorkoutsAsc.length > 0) {
-        return `${selectedWorkoutsAsc.length} session${selectedWorkoutsAsc.length === 1 ? '' : 's'} logged`;
-      }
-      return '—';
-    }
+  const latestPerfDisplay = useMemo(() => {
     if (selectedWorkoutsAsc.length === 0) return '—';
+    const latest = selectedWorkoutsAsc[selectedWorkoutsAsc.length - 1];
+    if (selectedGoal.isNumeric) {
+      const latestRep = extractBestRepFromWorkout(latest);
+      if (latestRep !== null) return `${latestRep} ${selectedGoal.unit || 'reps'}`;
+    }
     const avgRpe =
       Math.round(
         (selectedWorkoutsAsc.reduce((s, w) => s + (w.feedback.difficultyRpe || 0), 0) /
           selectedWorkoutsAsc.length) *
           10,
       ) / 10;
-    return `${selectedWorkoutsAsc.length} session${selectedWorkoutsAsc.length === 1 ? '' : 's'} · Avg RPE ${avgRpe}`;
-  }, [selectedGoal, bestLoggedNumeric, selectedWorkoutsAsc]);
+    return `RPE ${avgRpe} avg`;
+  }, [selectedGoal, selectedWorkoutsAsc]);
+
+  const personalBestSummary = useMemo(() => {
+    if (selectedGoal.isNumeric && bestLoggedNumeric !== null) {
+      return {
+        value: `${bestLoggedNumeric} ${selectedGoal.unit || 'reps'}`,
+        sub: 'Best rep set',
+      };
+    }
+    if (exercisePersonalBests.length > 0) {
+      const top = exercisePersonalBests[0];
+      return {
+        value: formatMetricValue(top.bestValue, top.metricType, top.unit),
+        sub: top.name,
+      };
+    }
+    return { value: '—', sub: 'No logs yet' };
+  }, [selectedGoal, bestLoggedNumeric, exercisePersonalBests]);
 
   const targetText = useMemo(() => {
     const rawTarget = selectedAssessment?.answers?.targetPerformance;
@@ -608,6 +740,7 @@ export const ProgressScreen: React.FC = () => {
 
   const handleSelectGoal = (key: AssessmentProgramKey) => {
     setSelectedGoalKey(key);
+    setSelectedExerciseSeriesKey(null);
     setDecisionFeedback(null);
     setReassessSavedMsg(null);
     setReassessError(null);
@@ -642,9 +775,12 @@ export const ProgressScreen: React.FC = () => {
               Progress
             </h1>
           </div>
-          <p className="text-xs font-semibold text-white/80 tabular-nums inline-flex items-center gap-1.5">
+          <p className="text-xs font-semibold text-white/85 tabular-nums inline-flex items-center gap-1.5">
             <Clock className="w-3.5 h-3.5 text-[#5EEAD4]" aria-hidden="true" />
-            <span>{totalMinutes} min trained</span>
+            <span>
+              {totalMinutes} min trained
+              {activeDaysTotal > 0 ? ` · ${activeDaysTotal} active ${activeDaysTotal === 1 ? 'day' : 'days'}` : ''}
+            </span>
           </p>
         </div>
 
@@ -799,6 +935,7 @@ export const ProgressScreen: React.FC = () => {
                   />
                   <YAxis
                     allowDecimals={false}
+                    domain={[0, Math.max(2, maxActivityCount)]}
                     tick={{ fontSize: 11, fill: 'var(--kc-chart-axis)' }}
                     axisLine={false}
                     tickLine={false}
@@ -808,7 +945,7 @@ export const ProgressScreen: React.FC = () => {
                     content={<ChartTooltip />}
                     cursor={{ fill: 'rgba(8, 127, 115, 0.10)', radius: 8 }}
                   />
-                  <Bar dataKey="sessions" name="Workouts" radius={[8, 8, 2, 2]} maxBarSize={42}>
+                  <Bar dataKey="sessions" name="Workouts" radius={[8, 8, 2, 2]} maxBarSize={42} isAnimationActive={false}>
                     {activityBuckets.map((entry) => (
                       <Cell
                         key={entry.label}
@@ -852,18 +989,55 @@ export const ProgressScreen: React.FC = () => {
         )}
       </section>
 
+      {/* Section 2B: Interactive Monthly Activity Calendar */}
+      <ActivityCalendar workouts={workouts} plans={plans} />
+
       {/* Section 3: Individual Goal Progress — SAME GoalCard Visual Language as Home */}
       <section aria-labelledby="individual-goal-progress-heading" className="space-y-3 sm:space-y-4">
-        <div className="flex items-baseline justify-between gap-3">
-          <h2
-            id="individual-goal-progress-heading"
-            className="font-display text-lg sm:text-2xl font-bold tracking-tight text-[#101B3D] dark:text-white"
-          >
-            Individual Goal Progress
-          </h2>
-          <span className="text-xs font-semibold text-[#4A5A78] dark:text-[#9DB2CE] tabular-nums shrink-0">
-            {GOAL_CATALOG.length} goals
-          </span>
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex items-baseline gap-2.5 min-w-0">
+            <h2
+              id="individual-goal-progress-heading"
+              className="font-display text-lg sm:text-2xl font-bold tracking-tight text-[#101B3D] dark:text-white"
+            >
+              Goal Progress
+            </h2>
+            <span className="text-xs font-semibold text-[#4A5A78] dark:text-[#9DB2CE] tabular-nums shrink-0">
+              {visibleGoalCards.length} {visibleGoalCards.length === 1 ? 'goal' : 'goals'}
+            </span>
+          </div>
+
+          {activeGoalCardsCount > 0 && (
+            <div
+              role="group"
+              aria-label="Filter goals"
+              className="inline-flex p-1 rounded-full bg-[#E9EEF2] dark:bg-[#192845]"
+            >
+              {(
+                [
+                  { id: 'all', label: `All (${GOAL_CATALOG.length})` },
+                  { id: 'active', label: `Active (${activeGoalCardsCount})` },
+                ] as const
+              ).map((opt) => {
+                const active = goalFilter === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setGoalFilter(opt.id)}
+                    className={`min-h-[32px] px-3 rounded-full text-[11px] font-semibold transition-all cursor-pointer tabular-nums ${
+                      active
+                        ? 'bg-[#087F73] text-white shadow-sm'
+                        : 'text-[#334361] dark:text-slate-300 hover:text-[#101B3D] dark:hover:text-white'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
 
         <div
@@ -871,7 +1045,7 @@ export const ProgressScreen: React.FC = () => {
           role="group"
           aria-label="Choose goal to inspect progress"
         >
-          {perGoalCards.map(
+          {visibleGoalCards.map(
             ({ item, activePlan, sessionsLogged, doneSessions, totalSessions, planPct, statusBadge }) => {
               const selected = item.key === selectedGoalKey;
               const footerLabel = activePlan
@@ -1054,134 +1228,243 @@ export const ProgressScreen: React.FC = () => {
             </p>
           )}
 
-          {/* Compact Starting vs Current Performance Metric Strip */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-3">
-            <div className="rounded-2xl bg-[#F4F7FA] dark:bg-[#16233D] border border-[#101B3D]/8 dark:border-white/10 p-3.5 flex items-start gap-3">
-              <span className="w-9 h-9 rounded-xl bg-[#101B3D]/10 dark:bg-white/10 text-[#101B3D] dark:text-white flex items-center justify-center shrink-0">
-                <Flag className="w-4 h-4" aria-hidden="true" />
-              </span>
-              <div className="min-w-0">
-                <p className="text-[11px] font-semibold uppercase tracking-wide text-[#52627E] dark:text-slate-400">
-                  Starting Performance
-                </p>
-                <p className="mt-0.5 font-display text-base font-bold text-[#101B3D] dark:text-white tabular-nums">
-                  {startingPerf.display}
-                </p>
+          {/* 4-Metric Goal Snapshot: Starting / Latest / Target / Personal Best */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+            <div className="rounded-2xl bg-[#F4F7FA] dark:bg-[#16233D] border border-[#101B3D]/8 dark:border-white/10 p-3 flex flex-col justify-between gap-2 min-w-0">
+              <div className="flex items-center gap-1.5">
+                <span className="w-7 h-7 rounded-lg bg-[#101B3D]/10 dark:bg-white/10 text-[#101B3D] dark:text-white flex items-center justify-center shrink-0">
+                  <Flag className="w-3.5 h-3.5" aria-hidden="true" />
+                </span>
+                <span className="text-[10.5px] font-bold uppercase tracking-wide text-[#52627E] dark:text-slate-400">
+                  Starting
+                </span>
               </div>
+              <p className="font-display text-sm sm:text-base font-bold text-[#101B3D] dark:text-white tabular-nums leading-snug break-words">
+                {startingPerf.display}
+              </p>
             </div>
 
-            <div className="rounded-2xl bg-[#F4F7FA] dark:bg-[#16233D] border border-[#101B3D]/8 dark:border-white/10 p-3.5 flex items-start gap-3">
-              <span
-                className="w-9 h-9 rounded-xl text-white flex items-center justify-center shrink-0"
-                style={{ backgroundColor: selectedGoal.theme.accentHex }}
-              >
-                <TrendingUp className="w-4 h-4" aria-hidden="true" />
-              </span>
-              <div className="min-w-0">
-                <p className="text-[11px] font-semibold uppercase tracking-wide text-[#52627E] dark:text-slate-400">
-                  Current Performance
-                </p>
-                <p
-                  className={`mt-0.5 font-display text-base font-bold tabular-nums ${selectedGoal.theme.accentTextClass}`}
+            <div className="rounded-2xl bg-[#F4F7FA] dark:bg-[#16233D] border border-[#101B3D]/8 dark:border-white/10 p-3 flex flex-col justify-between gap-2 min-w-0">
+              <div className="flex items-center gap-1.5">
+                <span
+                  className="w-7 h-7 rounded-lg text-white flex items-center justify-center shrink-0"
+                  style={{ backgroundColor: selectedGoal.theme.accentHex }}
                 >
-                  {currentPerfDisplay}
+                  <TrendingUp className="w-3.5 h-3.5" aria-hidden="true" />
+                </span>
+                <span className="text-[10.5px] font-bold uppercase tracking-wide text-[#52627E] dark:text-slate-400">
+                  Latest
+                </span>
+              </div>
+              <p
+                className={`font-display text-sm sm:text-base font-bold tabular-nums leading-snug ${selectedGoal.theme.accentTextClass}`}
+              >
+                {latestPerfDisplay}
+              </p>
+            </div>
+
+            <div className="rounded-2xl bg-[#F4F7FA] dark:bg-[#16233D] border border-[#101B3D]/8 dark:border-white/10 p-3 flex flex-col justify-between gap-2 min-w-0">
+              <div className="flex items-center gap-1.5">
+                <span className="w-7 h-7 rounded-lg bg-[#087F73]/15 dark:bg-[#087F73]/30 text-[#087F73] dark:text-[#5EEAD4] flex items-center justify-center shrink-0">
+                  <Target className="w-3.5 h-3.5" aria-hidden="true" />
+                </span>
+                <span className="text-[10.5px] font-bold uppercase tracking-wide text-[#52627E] dark:text-slate-400">
+                  Target
+                </span>
+              </div>
+              <p className="font-display text-xs sm:text-sm font-bold text-[#101B3D] dark:text-white leading-snug line-clamp-2">
+                {targetText || 'Not set yet'}
+              </p>
+            </div>
+
+            <div className="rounded-2xl bg-[#E5A52B]/12 dark:bg-[#E5A52B]/18 border border-[#E5A52B]/35 p-3 flex flex-col justify-between gap-2 min-w-0">
+              <div className="flex items-center gap-1.5">
+                <span className="w-7 h-7 rounded-lg bg-[#E5A52B]/25 text-[#9A6700] dark:text-[#FCD06B] flex items-center justify-center shrink-0">
+                  <Award className="w-3.5 h-3.5" aria-hidden="true" />
+                </span>
+                <span className="text-[10.5px] font-bold uppercase tracking-wide text-[#9A6700] dark:text-[#FCD06B]">
+                  Personal Best
+                </span>
+              </div>
+              <div className="min-w-0">
+                <p className="font-display text-sm sm:text-base font-extrabold text-[#7A5100] dark:text-[#FDE68A] tabular-nums leading-snug">
+                  {personalBestSummary.value}
                 </p>
+                {personalBestSummary.sub && (
+                  <p className="text-[10.5px] text-[#7A5100]/80 dark:text-[#FCD06B]/80 truncate">
+                    {personalBestSummary.sub}
+                  </p>
+                )}
               </div>
             </div>
           </div>
 
-          {/* Progress Towards Target */}
-          <div className="rounded-2xl bg-[#F4F7FA] dark:bg-[#16233D] border border-[#101B3D]/8 dark:border-white/10 p-3.5 sm:p-4 space-y-2.5">
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-start gap-2.5 min-w-0">
-                <span className="w-8 h-8 rounded-xl bg-[#087F73]/12 dark:bg-[#087F73]/25 text-[#087F73] dark:text-[#5EEAD4] flex items-center justify-center shrink-0">
-                  <Target className="w-4 h-4" aria-hidden="true" />
+          {/* Target Progress Bar (when honest percentage exists) */}
+          {targetProgress && (
+            <div className="rounded-2xl bg-[#F4F7FA] dark:bg-[#16233D] border border-[#101B3D]/8 dark:border-white/10 p-3.5 space-y-2">
+              <div className="flex items-center justify-between gap-3 text-xs">
+                <span className="font-semibold text-[#101B3D] dark:text-white">
+                  {targetProgress.mode === 'numeric' ? 'Progress to target' : 'Programme completion'}
                 </span>
-                <div className="min-w-0">
-                  <p className="text-xs font-bold text-[#101B3D] dark:text-white">Your target</p>
-                  <p className="mt-0.5 text-xs sm:text-sm text-[#4A5A78] dark:text-slate-300">
-                    {targetText || 'Complete an assessment for this goal to set a personal target.'}
-                  </p>
-                </div>
-              </div>
-              {targetProgress && (
                 <span
-                  className={`font-mono text-sm font-bold tabular-nums shrink-0 ${selectedGoal.theme.accentTextClass}`}
+                  className={`font-mono font-bold tabular-nums shrink-0 ${selectedGoal.theme.accentTextClass}`}
                 >
                   {targetProgress.pct}%
                 </span>
+              </div>
+              <div
+                role="progressbar"
+                aria-valuenow={targetProgress.pct}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-label={`${selectedGoal.title} target progress`}
+                className="h-2 w-full rounded-full bg-[#101B3D]/10 dark:bg-white/10 overflow-hidden"
+              >
+                <div
+                  className="h-full rounded-full transition-all duration-300"
+                  style={{
+                    width: `${targetProgress.pct}%`,
+                    backgroundColor: selectedGoal.theme.accentHex,
+                  }}
+                />
+              </div>
+              <p className="text-[11px] text-[#52627E] dark:text-slate-400 tabular-nums">
+                {targetProgress.caption}
+              </p>
+            </div>
+          )}
+
+          {/* Exercise-Specific Performance Graph */}
+          {exerciseSeriesList.length > 0 && activeExerciseSeries && (
+            <div className="space-y-3 pt-2 border-t border-slate-200/80 dark:border-white/10">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h4 className="text-xs font-bold uppercase tracking-wide text-[#3A4A6B] dark:text-[#9DB2CE]">
+                  Exercise Performance Trend
+                </h4>
+                <span className="text-[11px] font-semibold text-[#087F73] dark:text-[#5EEAD4] tabular-nums">
+                  Best: {formatMetricValue(activeExerciseSeries.best, activeExerciseSeries.metricType, activeExerciseSeries.unit)}
+                </span>
+              </div>
+
+              <div
+                className="flex gap-1.5 overflow-x-auto pb-1 -mx-1 px-1"
+                role="group"
+                aria-label="Choose exercise performance chart"
+              >
+                {exerciseSeriesList.map((series) => {
+                  const selected = series.key === activeExerciseSeries.key;
+                  return (
+                    <button
+                      key={series.key}
+                      type="button"
+                      aria-pressed={selected}
+                      onClick={() => setSelectedExerciseSeriesKey(series.key)}
+                      className={`min-h-[32px] px-3 rounded-full text-[11px] font-semibold whitespace-nowrap shrink-0 transition-all cursor-pointer border ${
+                        selected
+                          ? 'bg-[#101B3D] text-white border-[#101B3D]'
+                          : 'bg-[#F4F7FA] dark:bg-[#16233D] text-[#334361] dark:text-slate-300 border-[#101B3D]/10 dark:border-white/10 hover:border-[#087F73]/50'
+                      }`}
+                    >
+                      {series.name}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {activeExerciseSeries.points.length >= 2 ? (
+                <div
+                  className="h-44 sm:h-48 w-full min-w-0"
+                  role="img"
+                  aria-label={`${activeExerciseSeries.name} trend across ${activeExerciseSeries.points.length} logged sessions (${activeExerciseSeries.unit})`}
+                >
+                  <ResponsiveContainer width="100%" height="100%">
+                    <LineChart
+                      data={activeExerciseSeries.points}
+                      margin={{ left: 0, right: 14, top: 8, bottom: 0 }}
+                    >
+                      <CartesianGrid
+                        strokeDasharray="3 3"
+                        stroke="rgba(16, 27, 61, 0.12)"
+                        vertical={false}
+                      />
+                      <XAxis
+                        dataKey="date"
+                        padding={{ left: 16, right: 16 }}
+                        tick={{ fontSize: 11, fill: 'var(--kc-chart-axis)' }}
+                        axisLine={false}
+                        tickLine={false}
+                      />
+                      <YAxis
+                        tick={{ fontSize: 11, fill: 'var(--kc-chart-axis)' }}
+                        axisLine={false}
+                        tickLine={false}
+                        width={36}
+                        allowDecimals={activeExerciseSeries.metricType === 'distance'}
+                      />
+                      <Tooltip content={<ChartTooltip />} />
+                      <Line
+                        type="monotone"
+                        dataKey="value"
+                        name={`${activeExerciseSeries.name} (${activeExerciseSeries.unit})`}
+                        stroke={selectedGoal.theme.accentHex}
+                        strokeWidth={2.5}
+                        dot={{ r: 3.5, fill: selectedGoal.theme.accentHex }}
+                        activeDot={{ r: 5.5, fill: '#FF795B' }}
+                        isAnimationActive={false}
+                      />
+                    </LineChart>
+                  </ResponsiveContainer>
+                </div>
+              ) : (
+                <div className="rounded-xl bg-[#F4F7FA] dark:bg-[#16233D] border border-dashed border-[#101B3D]/15 dark:border-white/15 px-3.5 py-3 text-xs text-[#4A5A78] dark:text-slate-300">
+                  Logged once ({formatMetricValue(activeExerciseSeries.points[0].value, activeExerciseSeries.metricType, activeExerciseSeries.unit)} on{' '}
+                  {activeExerciseSeries.points[0].fullDate}). Log one more session to chart your trend.
+                </div>
               )}
             </div>
+          )}
 
-            {targetProgress && (
-              <div className="space-y-1.5">
-                <div
-                  role="progressbar"
-                  aria-valuenow={targetProgress.pct}
-                  aria-valuemin={0}
-                  aria-valuemax={100}
-                  aria-label={`${selectedGoal.title} target progress`}
-                  className="h-2 w-full rounded-full bg-[#101B3D]/10 dark:bg-white/10 overflow-hidden"
-                >
-                  <div
-                    className="h-full rounded-full transition-all duration-300"
-                    style={{
-                      width: `${targetProgress.pct}%`,
-                      backgroundColor: selectedGoal.theme.accentHex,
-                    }}
-                  />
-                </div>
-                <p className="text-[11px] text-[#52627E] dark:text-slate-400 tabular-nums">
-                  {targetProgress.caption}
-                </p>
-              </div>
-            )}
-          </div>
-
-          {/* Trend Chart (shown once 2+ sessions are logged) */}
+          {/* Effort Trend Chart (when 2+ sessions are logged) */}
           {trendData.length >= 2 && (
-            <div
-              className="h-48 w-full min-w-0 pt-1"
-              role="img"
-              aria-label={`${selectedGoal.title} effort and performance trend across ${trendData.length} workouts`}
-            >
-              <ResponsiveContainer width="100%" height="100%">
-                <LineChart data={trendData} margin={{ left: -16, right: 8, top: 8, bottom: 0 }}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="rgba(16, 27, 61, 0.12)" vertical={false} />
-                  <XAxis
-                    dataKey="date"
-                    tick={{ fontSize: 11, fill: 'var(--kc-chart-axis)' }}
-                    axisLine={false}
-                    tickLine={false}
-                  />
-                  <YAxis
-                    tick={{ fontSize: 11, fill: 'var(--kc-chart-axis)' }}
-                    axisLine={false}
-                    tickLine={false}
-                    width={32}
-                  />
-                  <Tooltip content={<ChartTooltip />} />
-                  <Line
-                    type="monotone"
-                    dataKey="rpe"
-                    name="Effort (RPE)"
-                    stroke="#087F73"
-                    strokeWidth={2}
-                    dot={{ r: 3, fill: '#087F73' }}
-                  />
-                  {selectedGoal.isNumeric && (
+            <div className="space-y-2 pt-2 border-t border-slate-200/80 dark:border-white/10">
+              <h4 className="text-xs font-bold uppercase tracking-wide text-[#3A4A6B] dark:text-[#9DB2CE]">
+                Session Effort Trend (RPE)
+              </h4>
+              <div
+                className="h-36 w-full min-w-0"
+                role="img"
+                aria-label={`${selectedGoal.title} session effort trend across ${trendData.length} workouts`}
+              >
+                <ResponsiveContainer width="100%" height="100%">
+                  <LineChart data={trendData} margin={{ left: 0, right: 14, top: 8, bottom: 0 }}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="rgba(16, 27, 61, 0.12)" vertical={false} />
+                    <XAxis
+                      dataKey="date"
+                      padding={{ left: 16, right: 16 }}
+                      tick={{ fontSize: 11, fill: 'var(--kc-chart-axis)' }}
+                      axisLine={false}
+                      tickLine={false}
+                    />
+                    <YAxis
+                      domain={[1, 10]}
+                      tick={{ fontSize: 11, fill: 'var(--kc-chart-axis)' }}
+                      axisLine={false}
+                      tickLine={false}
+                      width={36}
+                    />
+                    <Tooltip content={<ChartTooltip />} />
                     <Line
                       type="monotone"
-                      dataKey="bestRep"
-                      name="Best reps"
-                      stroke={selectedGoal.theme.accentHex}
-                      strokeWidth={2.4}
-                      connectNulls
-                      dot={{ r: 3.5, fill: selectedGoal.theme.accentHex }}
+                      dataKey="rpe"
+                      name="Effort (RPE)"
+                      stroke="#087F73"
+                      strokeWidth={2.2}
+                      dot={{ r: 3, fill: '#087F73' }}
+                      isAnimationActive={false}
                     />
-                  )}
-                </LineChart>
-              </ResponsiveContainer>
+                  </LineChart>
+                </ResponsiveContainer>
+              </div>
             </div>
           )}
 
@@ -1275,12 +1558,12 @@ export const ProgressScreen: React.FC = () => {
             </div>
           )}
 
-          {/* Unit-separated Personal Bests by Exercise */}
-          {exercisePersonalBests.length > 0 && (
+          {/* Additional Unit-separated Exercise Personal Bests (shown only when >1 record so we don't duplicate the top PB card) */}
+          {exercisePersonalBests.length > 1 && (
             <details className="pt-3 border-t border-slate-200/80 dark:border-white/10 text-xs">
               <summary className="cursor-pointer py-1.5 font-bold text-[#101B3D] dark:text-white inline-flex items-center gap-1.5">
                 <Award className="w-4 h-4 text-[#E5A52B]" aria-hidden="true" />
-                <span>Personal bests by exercise ({exercisePersonalBests.length})</span>
+                <span>All exercise records ({exercisePersonalBests.length})</span>
               </summary>
               <div className="mt-2 grid grid-cols-1 sm:grid-cols-2 gap-2 tabular-nums">
                 {exercisePersonalBests.map((pb) => (
