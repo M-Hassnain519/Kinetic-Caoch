@@ -8,7 +8,10 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Dumbbell,
   FastForward,
+  Flame,
+  HeartPulse,
   Loader2,
   Pause,
   Play,
@@ -18,7 +21,7 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { getExerciseById } from '../data/exercises';
+import { getExerciseById, isPushupWarmupExercise } from '../data/exercises';
 import { requestAIAdaptation } from '../lib/api';
 import { sanitizeDocId } from '../lib/syncEngine';
 import {
@@ -1430,6 +1433,9 @@ export const WorkoutScreen: React.FC<WorkoutScreenProps> = ({
     const firstEx = day.exercises[0];
     const firstCatalog = firstEx ? getExerciseById(firstEx.exerciseId) : undefined;
     const firstRest = resolveRestSeconds(firstEx?.restSeconds, appSettings.restTimerSeconds);
+    const isPushupPlan =
+      plan.goalId === 'pushups' && !/full\s*body/i.test(plan.goalTitle);
+    const isRecoverySession = day.sessionType === 'recovery';
     return (
       <div className="max-w-xl mx-auto py-2 sm:py-4 space-y-4 kinetic-screen-enter pb-8">
         <div className="flex items-center justify-between gap-2">
@@ -1479,20 +1485,36 @@ export const WorkoutScreen: React.FC<WorkoutScreenProps> = ({
           )}
 
           <div className="space-y-4 px-0.5">
-            <div className="space-y-1">
-              <p className="text-xs font-semibold text-[var(--kc-accent-text)] tabular-nums">
-                Day {resolvedProgramDay} · Week {weekNumber} · {exercises.length}{' '}
-                {exercises.length === 1 ? 'exercise' : 'exercises'} · ~{day.estimatedMinutes} min
-              </p>
-              <h1 className="font-display text-2xl sm:text-[28px] font-bold tracking-tight text-[var(--kc-ink)]">
-                {day.title}
-              </h1>
-              {firstEx && (
-                <p className="text-sm text-[var(--kc-ink-muted)] tabular-nums">
-                  First up: <strong className="text-[var(--kc-ink)]">{firstCatalog?.name || firstEx.exerciseId}</strong> — {firstEx.sets} × {firstEx.reps} · Rest {firstRest}s
+            {isPushupPlan ? (
+              <div className="rounded-2xl bg-gradient-to-br from-[#101B3D] to-[#087F73] text-white p-4 space-y-1.5 shadow-sm">
+                <p className="text-[11px] font-bold uppercase tracking-[0.12em] text-[#FFB39F] tabular-nums">
+                  Day {resolvedProgramDay} / Week {weekNumber} · {exercises.length} exercises · ~{day.estimatedMinutes} min
                 </p>
-              )}
-            </div>
+                <h1 className="font-display text-2xl font-extrabold tracking-tight text-white">
+                  {day.title}
+                </h1>
+                {firstEx && (
+                  <p className="text-xs text-white/85 tabular-nums">
+                    First up: <strong className="text-white">{firstCatalog?.name || firstEx.exerciseId}</strong> — {firstEx.sets} × {firstEx.reps} · Rest {firstRest}s
+                  </p>
+                )}
+              </div>
+            ) : (
+              <div className="space-y-1">
+                <p className="text-xs font-semibold text-[var(--kc-accent-text)] tabular-nums">
+                  Day {resolvedProgramDay} · Week {weekNumber} · {exercises.length}{' '}
+                  {exercises.length === 1 ? 'exercise' : 'exercises'} · ~{day.estimatedMinutes} min
+                </p>
+                <h1 className="font-display text-2xl sm:text-[28px] font-bold tracking-tight text-[var(--kc-ink)]">
+                  {day.title}
+                </h1>
+                {firstEx && (
+                  <p className="text-sm text-[var(--kc-ink-muted)] tabular-nums">
+                    First up: <strong className="text-[var(--kc-ink)]">{firstCatalog?.name || firstEx.exerciseId}</strong> — {firstEx.sets} × {firstEx.reps} · Rest {firstRest}s
+                  </p>
+                )}
+              </div>
+            )}
 
             {firstCatalog && firstCatalog.instructions.length > 0 && (
               <div className="border-l-2 border-[var(--kc-accent-stroke)] pl-3.5 py-0.5 space-y-1">
@@ -1554,32 +1576,119 @@ export const WorkoutScreen: React.FC<WorkoutScreenProps> = ({
           </div>
         </div>
 
-        {/* Clean hairline Session Lineup */}
-        <section className="pt-4 border-t border-[var(--kc-border)] space-y-2.5">
+        {/* Clean hairline Session Lineup (grouped into Warm-up / Main Workout / Recovery for Push-ups) */}
+        <section className="pt-4 border-t border-[var(--kc-border)] space-y-3">
           <div className="flex items-center justify-between gap-2">
             <h2 className="font-display text-sm font-bold text-[var(--kc-ink)]">Session Lineup</h2>
             <span className="text-xs text-[var(--kc-ink-muted)] tabular-nums">
               {totalSetsTarget} total sets
             </span>
           </div>
-          <ol className="divide-y divide-[var(--kc-border)]">
-            {exercises.map((ex, idx) => {
-              const exRest = resolveRestSeconds(day.exercises[idx]?.restSeconds, appSettings.restTimerSeconds);
-              return (
-                <li
-                  key={`${ex.exerciseId}-${idx}`}
-                  className="py-2.5 flex items-center justify-between gap-3 text-xs sm:text-sm"
-                >
-                  <span className="font-medium text-[var(--kc-ink)] truncate">
-                    {idx + 1}. {ex.name}
-                  </span>
-                  <span className="text-[var(--kc-ink-muted)] tabular-nums shrink-0 font-mono text-xs">
-                    {ex.targetSets} × {ex.targetReps} · {exRest}s
-                  </span>
-                </li>
-              );
-            })}
-          </ol>
+          {isPushupPlan ? (
+            <div className="space-y-2.5">
+              {(() => {
+                const indexed = exercises.map((ex, idx) => ({ ex, idx }));
+                const isWarmupEx = (ex: (typeof exercises)[number]) => {
+                  const plannedRest =
+                    day.exercises.find((pe) => pe.exerciseId === ex.exerciseId)?.restSeconds ?? 30;
+                  return (
+                    isPushupWarmupExercise(ex.exerciseId) &&
+                    ex.targetSets <= 2 &&
+                    plannedRest <= 45
+                  );
+                };
+                const warmups = isRecoverySession
+                  ? indexed
+                  : indexed.filter(({ ex }) => isWarmupEx(ex));
+                const mains = isRecoverySession
+                  ? []
+                  : indexed.filter(({ ex }) => !isWarmupEx(ex));
+                return (
+                  <>
+                    {isRecoverySession ? (
+                      <div className="rounded-xl border border-emerald-200/80 dark:border-emerald-800/60 bg-emerald-50/40 dark:bg-emerald-950/20 px-3 py-2 space-y-1">
+                        <p className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-[0.08em] text-[#087F73] dark:text-[#5EEAD4]">
+                          <HeartPulse className="w-3.5 h-3.5" aria-hidden="true" />
+                          Recovery &amp; Mobility
+                        </p>
+                        <ol className="divide-y divide-emerald-200/50 dark:divide-emerald-800/40">
+                          {warmups.map(({ ex, idx }) => {
+                            const exRest = resolveRestSeconds(day.exercises[idx]?.restSeconds, appSettings.restTimerSeconds);
+                            return (
+                              <li key={`${ex.exerciseId}-${idx}`} className="py-2 flex items-center justify-between gap-3 text-xs sm:text-sm">
+                                <span className="font-medium text-[var(--kc-ink)] truncate">{idx + 1}. {ex.name}</span>
+                                <span className="text-[var(--kc-ink-muted)] tabular-nums shrink-0 font-mono text-xs">{ex.targetSets} × {ex.targetReps} · {exRest}s</span>
+                              </li>
+                            );
+                          })}
+                        </ol>
+                      </div>
+                    ) : (
+                      <>
+                        {warmups.length > 0 && (
+                          <div className="rounded-xl border border-[#FF795B]/30 bg-[#FFF7F4] dark:bg-[#2A1D1B]/40 px-3 py-2 space-y-1">
+                            <p className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-[0.08em] text-[#C84E32] dark:text-[#FFA28C]">
+                              <Flame className="w-3.5 h-3.5" aria-hidden="true" />
+                              Warm-up
+                            </p>
+                            <ol className="divide-y divide-[#FF795B]/15">
+                              {warmups.map(({ ex, idx }) => {
+                                const exRest = resolveRestSeconds(day.exercises[idx]?.restSeconds, appSettings.restTimerSeconds);
+                                return (
+                                  <li key={`${ex.exerciseId}-${idx}`} className="py-2 flex items-center justify-between gap-3 text-xs sm:text-sm">
+                                    <span className="font-medium text-[var(--kc-ink)] truncate">{idx + 1}. {ex.name}</span>
+                                    <span className="text-[var(--kc-ink-muted)] tabular-nums shrink-0 font-mono text-xs">{ex.targetSets} × {ex.targetReps} · {exRest}s</span>
+                                  </li>
+                                );
+                              })}
+                            </ol>
+                          </div>
+                        )}
+                        {mains.length > 0 && (
+                          <div className="rounded-xl border border-[#087F73]/30 bg-[#F2FBF9] dark:bg-[#0B2624]/45 px-3 py-2 space-y-1">
+                            <p className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-[0.08em] text-[#087F73] dark:text-[#5EEAD4]">
+                              <Dumbbell className="w-3.5 h-3.5" aria-hidden="true" />
+                              Main Workout
+                            </p>
+                            <ol className="divide-y divide-[#087F73]/15">
+                              {mains.map(({ ex, idx }) => {
+                                const exRest = resolveRestSeconds(day.exercises[idx]?.restSeconds, appSettings.restTimerSeconds);
+                                return (
+                                  <li key={`${ex.exerciseId}-${idx}`} className="py-2 flex items-center justify-between gap-3 text-xs sm:text-sm">
+                                    <span className="font-medium text-[var(--kc-ink)] truncate">{idx + 1}. {ex.name}</span>
+                                    <span className="text-[var(--kc-ink-muted)] tabular-nums shrink-0 font-mono text-xs">{ex.targetSets} × {ex.targetReps} · {exRest}s</span>
+                                  </li>
+                                );
+                              })}
+                            </ol>
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </>
+                );
+              })()}
+            </div>
+          ) : (
+            <ol className="divide-y divide-[var(--kc-border)]">
+              {exercises.map((ex, idx) => {
+                const exRest = resolveRestSeconds(day.exercises[idx]?.restSeconds, appSettings.restTimerSeconds);
+                return (
+                  <li
+                    key={`${ex.exerciseId}-${idx}`}
+                    className="py-2.5 flex items-center justify-between gap-3 text-xs sm:text-sm"
+                  >
+                    <span className="font-medium text-[var(--kc-ink)] truncate">
+                      {idx + 1}. {ex.name}
+                    </span>
+                    <span className="text-[var(--kc-ink-muted)] tabular-nums shrink-0 font-mono text-xs">
+                      {ex.targetSets} × {ex.targetReps} · {exRest}s
+                    </span>
+                  </li>
+                );
+              })}
+            </ol>
+          )}
         </section>
       </div>
     );
@@ -1984,6 +2093,34 @@ export const WorkoutScreen: React.FC<WorkoutScreenProps> = ({
 
         <div className="rounded-2xl bg-[var(--kc-surface)] border border-[var(--kc-border)] p-4 sm:p-5 space-y-4">
           <div className="space-y-1">
+            {plan.goalId === 'pushups' && !/full\s*body/i.test(plan.goalTitle) && (() => {
+              const isRec = day.sessionType === 'recovery';
+              const isWarm =
+                !isRec &&
+                isPushupWarmupExercise(currentLogged.exerciseId) &&
+                (currentPlanEx?.sets ?? 1) <= 2 &&
+                (currentPlanEx?.restSeconds ?? 30) <= 45;
+              return (
+                <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-[0.08em]">
+                  {isRec ? (
+                    <span className="inline-flex items-center gap-1 text-[#087F73] dark:text-[#5EEAD4]">
+                      <HeartPulse className="w-3.5 h-3.5" aria-hidden="true" />
+                      Recovery
+                    </span>
+                  ) : isWarm ? (
+                    <span className="inline-flex items-center gap-1 text-[#C84E32] dark:text-[#FFA28C]">
+                      <Flame className="w-3.5 h-3.5" aria-hidden="true" />
+                      Warm-up
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 text-[#087F73] dark:text-[#5EEAD4]">
+                      <Dumbbell className="w-3.5 h-3.5" aria-hidden="true" />
+                      Main Workout
+                    </span>
+                  )}
+                </div>
+              );
+            })()}
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="text-xs text-[var(--kc-ink-muted)] tabular-nums">
                 Day {resolvedProgramDay} · Exercise {currentIdx + 1} of {exercises.length} · Rest {currentRestSeconds}s

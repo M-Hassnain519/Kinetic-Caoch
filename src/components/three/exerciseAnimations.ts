@@ -916,6 +916,86 @@ export function applyExercisePose(
       break;
     }
 
+    case 'wrist-circles-stretch': {
+      // Standing tall with elbows softly bent in front; wrists draw smooth circles + gentle flexion pulse
+      const angle = p * Math.PI * 2;
+      const reverse = p >= 0.5;
+      const spin = reverse ? -angle * 2 : angle * 2;
+      pelvis.position.set(0, rig.dims.pelvisHeight, 0);
+      lumbar.rotation.set(breath * 0.015, 0, 0);
+      leftLeg.hip.rotation.set(0, 0, 0.07);
+      rightLeg.hip.rotation.set(0, 0, -0.07);
+      leftArm.shoulder.rotation.set(-0.55, 0.06, 0.05);
+      rightArm.shoulder.rotation.set(-0.55, -0.06, -0.05);
+      leftArm.elbow.rotation.set(-1.25, 0, 0);
+      rightArm.elbow.rotation.set(-1.25, 0, 0);
+      // Smooth circular wrist motion with gentle flexion/extension & radial/ulnar roll
+      leftArm.wrist.rotation.set(Math.sin(spin) * 0.55, Math.sin(spin) * 0.2, Math.cos(spin) * 0.42);
+      rightArm.wrist.rotation.set(Math.sin(spin) * 0.55, -Math.sin(spin) * 0.2, -Math.cos(spin) * 0.42);
+      highlightIntensity = 0.55 + 0.45 * wave;
+      phaseLabel = reverse ? 'Reverse wrist circles · relaxed hands' : 'Smooth wrist circles · gentle stretch';
+      break;
+    }
+    case 'arm-circles': {
+      // Standing tall, arms extended wide drawing smooth shoulder circles forward then back
+      const theta = p * Math.PI * 2;
+      const forward = p < 0.5;
+      const localTheta = forward ? theta * 2 : -theta * 2;
+      const circleAmp = 0.34;
+      const shW = rig.dims.shoulderHalfWidth;
+      pelvis.position.set(0, rig.dims.pelvisHeight, 0);
+      lumbar.rotation.set(breath * 0.018, 0, 0);
+      leftLeg.hip.rotation.set(0, 0, 0.08);
+      rightLeg.hip.rotation.set(0, 0, -0.08);
+      leftArm.shoulder.rotation.set(
+        -Math.sin(localTheta) * circleAmp,
+        0,
+        1.48 + Math.cos(localTheta) * circleAmp * 0.65,
+      );
+      rightArm.shoulder.rotation.set(
+        -Math.sin(localTheta) * circleAmp,
+        0,
+        -1.48 - Math.cos(localTheta) * circleAmp * 0.65,
+      );
+      leftArm.elbow.rotation.set(-0.08, 0, 0);
+      rightArm.elbow.rotation.set(-0.08, 0, 0);
+      leftArm.scapula.position.set(shW + Math.cos(localTheta) * 0.012, 0.365 + Math.sin(localTheta) * 0.012, -0.005);
+      rightArm.scapula.position.set(-shW - Math.cos(localTheta) * 0.012, 0.365 + Math.sin(localTheta) * 0.012, -0.005);
+      highlightIntensity = 0.45 + 0.55 * wave;
+      phaseLabel = forward ? 'Small circles forward · tall chest' : 'Circles backward · squeeze blades';
+      break;
+    }
+    case 'arm-crossovers': {
+      // Dynamic chest openers alternating left/right arm crossing gently across chest
+      const sweep = wave; // 0 = wide open chest, 1 = hug crossover in front
+      const topSign = p < 0.5 ? 1 : -1;
+      const shW = rig.dims.shoulderHalfWidth;
+      pelvis.position.set(0, rig.dims.pelvisHeight, 0);
+      lumbar.rotation.set(-0.04 * (1 - sweep) + 0.03 * sweep, 0, 0);
+      thoracic.rotation.set(-0.05 * (1 - sweep), 0, 0);
+      leftLeg.hip.rotation.set(0, 0, 0.09);
+      rightLeg.hip.rotation.set(0, 0, -0.09);
+      const crossForward = THREE.MathUtils.lerp(-0.18, -1.48, sweep);
+      const crossOut = THREE.MathUtils.lerp(1.52, 0.16, sweep);
+      leftArm.shoulder.rotation.set(
+        crossForward + topSign * sweep * 0.14,
+        -sweep * 0.55,
+        crossOut,
+      );
+      rightArm.shoulder.rotation.set(
+        crossForward - topSign * sweep * 0.14,
+        sweep * 0.55,
+        -crossOut,
+      );
+      leftArm.elbow.rotation.set(-0.18 - sweep * 0.28, 0, 0);
+      rightArm.elbow.rotation.set(-0.18 - sweep * 0.28, 0, 0);
+      leftArm.scapula.position.set(shW + sweep * 0.018, 0.365, -0.005 + sweep * 0.01);
+      rightArm.scapula.position.set(-shW - sweep * 0.018, 0.365, -0.005 + sweep * 0.01);
+      highlightIntensity = 0.4 + 0.6 * (1 - sweep);
+      phaseLabel = sweep < 0.45 ? 'Open chest wide · inhale' : 'Cross arms smoothly · exhale';
+      break;
+    }
+
     default: {
       // Safe neutral athletic breathing idle
       lumbar.rotation.x = breath * 0.02;

@@ -103,6 +103,34 @@ const FUNCTIONAL_SUPPORT_EXERCISE_IDS: Record<string, Set<string>> = {
   ]),
 };
 
+const PUSHUP_APPROVED_WARMUP_IDS = new Set([
+  'wrist-circles-stretch',
+  'arm-circles',
+  'arm-crossovers',
+  'scapular-pushup',
+  'incline-pushup',
+  'knee-pushup',
+]);
+
+const PUSHUP_APPROVED_MAIN_IDS = new Set([
+  'strict-pushup',
+  'diamond-pushup',
+  'decline-pushup',
+  'pause-pushup',
+  'pike-pushup',
+]);
+
+const PUSHUP_APPROVED_EXERCISE_IDS = new Set([
+  ...PUSHUP_APPROVED_WARMUP_IDS,
+  ...PUSHUP_APPROVED_MAIN_IDS,
+]);
+
+const PUSHUP_ADVANCED_MAIN_IDS = new Set([
+  'diamond-pushup',
+  'pike-pushup',
+  'decline-pushup',
+]);
+
 const GeneratePlanRequestSchema = z
   .object({
     goalId: GoalIdSchema,
@@ -147,12 +175,25 @@ const GeneratePlanRequestSchema = z
       .max(40),
   })
   .superRefine((data, ctx) => {
-    const days = Number(data.assessment.daysPerWeek);
-    if (!Number.isInteger(days) || days < 2 || days > 5) {
+    const programKey =
+      typeof data.assessment.programKey === 'string' ? data.assessment.programKey : '';
+    const isPushupGoal = data.goalId === 'pushups' && programKey !== 'full_body';
+
+    if (isPushupGoal && data.durationMonths !== 1) {
       ctx.addIssue({
         code: 'custom',
-        message: 'Training days per week must be selected (2–5 days).',
+        message: 'Push-ups programme is strictly 30 Days / 4 Weeks (1 month only).',
       });
+    }
+
+    if (!isPushupGoal) {
+      const days = Number(data.assessment.daysPerWeek);
+      if (!Number.isInteger(days) || days < 2 || days > 5) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'Training days per week must be selected (2–5 days).',
+        });
+      }
     }
     const mins = Number(data.assessment.minutesPerDay);
     if (!Number.isFinite(mins) || mins < 10 || mins > 120) {
@@ -161,8 +202,6 @@ const GeneratePlanRequestSchema = z
         message: 'Session time availability must be selected.',
       });
     }
-    const programKey =
-      typeof data.assessment.programKey === 'string' ? data.assessment.programKey : '';
 
     if (programKey === 'full_body') {
       for (const k of ['currentPushups', 'currentSquats', 'plankSeconds'] as const) {
@@ -202,12 +241,26 @@ const GeneratePlanRequestSchema = z
         });
       }
     }
-    const target = data.assessment.targetPerformance;
-    if (typeof target !== 'string' || target.trim().length < 2) {
-      ctx.addIssue({
-        code: 'custom',
-        message: 'Please provide your target focus before generating a plan.',
-      });
+    if (isPushupGoal) {
+      const targetReps = Number(data.assessment.targetReps);
+      const targetStr =
+        typeof data.assessment.targetPerformance === 'string'
+          ? data.assessment.targetPerformance.trim()
+          : '';
+      if ((!Number.isFinite(targetReps) || targetReps < 1) && targetStr.length < 2) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'Please provide your target consecutive strict push-ups.',
+        });
+      }
+    } else {
+      const target = data.assessment.targetPerformance;
+      if (typeof target !== 'string' || target.trim().length < 2) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'Please provide your target focus before generating a plan.',
+        });
+      }
     }
   });
 
@@ -563,11 +616,13 @@ type AllowedExerciseInput = {
   recommendedRestSeconds?: number;
 };
 
-/** Defense-in-depth server-side equipment & goal-specific functional-support filtering */
+/** Defense-in-depth server-side equipment, ability & goal-specific filtering */
 function filterExercisesForServer(params: {
   availableExercises: AllowedExerciseInput[];
   selectedEquipment: string[];
   goalId: string;
+  programKey?: string;
+  currentMaxReps?: number;
 }): AllowedExerciseInput[] {
   const owned = new Set(
     (params.selectedEquipment || []).map((e) => e.trim().toLowerCase()).filter(Boolean),
@@ -586,6 +641,19 @@ function filterExercisesForServer(params: {
       return owned.has(normalized);
     });
   });
+
+  if (params.goalId === 'pushups' && params.programKey !== 'full_body') {
+    pool = pool.filter((ex) => PUSHUP_APPROVED_EXERCISE_IDS.has(ex.id));
+    const maxReps = typeof params.currentMaxReps === 'number' ? params.currentMaxReps : 0;
+    if (maxReps <= 5) {
+      // Beginners must build cleanly on warm-ups + incline/knee + low-rep standard/pause sets first
+      pool = pool.filter((ex) => !PUSHUP_ADVANCED_MAIN_IDS.has(ex.id));
+    }
+    if (maxReps === 0) {
+      pool = pool.filter((ex) => ex.id !== 'pause-pushup');
+    }
+    return pool;
+  }
 
   const goalSpecificSet = FUNCTIONAL_SUPPORT_EXERCISE_IDS[params.goalId];
   if (goalSpecificSet) {
@@ -673,11 +741,23 @@ const DIFFICULTY_DIRECTIVES: Record<'beginner' | 'normal' | 'challenging', strin
 };
 
 const GOAL_TRAINING_DIRECTIVES: Record<string, string> = {
-  pushups: `Goal-specific Push-ups logic:
-- Focus on pushing technique, pressing endurance, shoulder-blade control, and balanced progression from the user's current ability.
-- Respect formVariation directly: if "wall" start with wall-pushup; if "incline" start with incline-pushup; if "knee" start with knee-pushup; if "standard" lead with strict-pushup / pause-pushup.
-- Treat currentMaxReps as a single peak test — regular working sets stay around 50–70% of max (or accessible wall/incline/knee variations when currentMaxReps == 0).
-- Rotate session focus across each week (e.g., Technique/Control, Volume Build, Tempo/Pause & Upper-Back Support, Light Recovery/Mobility).`,
+  pushups: `Goal-specific 30-Day / 4-Week Push-ups Coaching Mandate:
+- Act like a real personal push-up coach building EXACTLY a 30-day / 4-week programme (Weeks 1–4 main progression + closing Day 29 performance check / taper).
+- Weigh ALL inputs together: currentMaxReps, targetReps, minutesPerDay, age, heightCm, weightKg, gender, and experience. NEVER use BMI alone to determine intensity or prescribe workload — consider joint recovery (e.g., extra warm-up/rest for older athletes or heavier pressing loads) alongside actual strict push-up ability.
+- STRICT EXERCISE ORDER on EVERY training session:
+  1) Warm-up FIRST (strictly 2–3 exercises — NEVER 4 or more! Choose from: wrist-circles-stretch [30 sec], arm-circles [30 sec], arm-crossovers [30 sec], scapular-pushup [8–10 reps], incline-pushup or knee-pushup [8–10 easy reps]). Use 15–30s rest between warm-up drills.
+  2) Main Workout SECOND (2–3 exercises on non-recovery days from the allowed Main list: strict-pushup, pause-pushup, diamond-pushup, pike-pushup, decline-pushup — respecting equipment & ability!). Every non-recovery session for athletes with currentMaxReps >= 1 MUST include strict-pushup work (do NOT omit strict-pushup on Day 1!).
+- ABILITY DIFFERENTIATION (CRITICAL):
+  - Beginners (currentMaxReps <= 5, e.g. 3 reps -> 20 target): NO diamond-pushup, NO pike-pushup, NO decline-pushup. Lead with 2–3 warm-ups (wrist-circles-stretch, arm-circles, scapular-pushup — do not repeat knee-pushup as both warm-up and main on the same day), then main work combining submaximal strict-pushup sets (e.g. 1–3 clean reps, 3–4 sets, 75–105s rest) plus knee-pushup or incline-pushup (if chair_or_bench owned) for volume (6–10 reps, 3 sets). Never prescribe 2x3 knee push-ups to someone who can already do 3 strict push-ups!
+  - Intermediate/Strong (currentMaxReps >= 15, e.g. 20 reps -> 30 target): Give meaningfully higher volume and variation! Working strict-pushup sets ~55–70% of peak (e.g. 11–14 reps progressing across W1–W4), plus pause-pushup, diamond-pushup, pike-pushup (and decline-pushup ONLY if chair_or_bench is in allowed exercises), with 45–90s structured rest.
+- CLEAR DAILY PURPOSE across each week (never repeat identical days):
+  - Session 1: Technique & Control
+  - Session 2: Volume Build
+  - Session 3: Tempo / Pause Strength
+  - Session 4: Variation & Endurance (or Form Consolidation for beginners)
+  - Session 5: Light Active Recovery / Mobility (lower sets, gentle warm-up + easy scapular/knee work, sessionType: "recovery")
+- Include a mid-plan check-in around Week 2/Day 15 and a calm final strict-rep performance check on Day 29 with a concrete rep target (e.g., "Max clean reps (aim 6+)" — never vague labels like "Max comfortable reps").
+- EXACT PRESCRIPTIONS ONLY: write exact sets, reps (e.g., "10–12 reps", "30 sec"), rest seconds, and crisp tempo cues (e.g., "2s lower, 1s pause"). Never write vague copy like "do some push-ups" or "increase gradually". Avoid daily max-effort failure sessions.`,
 
   pullups: `Goal-specific Pull-ups logic:
 - Focus on grip endurance, shoulder-blade control, horizontal/vertical pulling strength, and steady tendon pacing.
@@ -735,6 +815,7 @@ function buildPersonalisationDigest(assessment: Record<string, unknown>): string
     ['Push-up starting variation (formVariation)', assessment.formVariation],
     ['Pull-up ability (pullAbility)', assessment.pullAbility],
     ['Peak benchmark reps (currentMaxReps)', assessment.currentMaxReps],
+    ['Target consecutive strict push-ups (targetReps)', assessment.targetReps],
     ['Dead hang max seconds (deadHangSeconds)', assessment.deadHangSeconds],
     ['Grip comfort (gripComfort)', assessment.gripComfort],
     ['Full-body push-ups baseline (currentPushups)', assessment.currentPushups],
@@ -870,8 +951,46 @@ function validateAndNormalizeMonthBlock(params: {
         throw new Error(`Week ${weekNumber} Session ${di + 1} contained no exercises.`);
       }
 
-      const maxExercisesForSession = minutesPerDay <= 20 ? 3 : minutesPerDay >= 40 ? 5 : 4;
-      const capped = rawEx.slice(0, maxExercisesForSession);
+      const isPushupGoal = goalId === 'pushups';
+      const maxExercisesForSession = isPushupGoal
+        ? minutesPerDay <= 15
+          ? 4
+          : minutesPerDay <= 20
+            ? 5
+            : 6
+        : minutesPerDay <= 20
+          ? 3
+          : minutesPerDay >= 40
+            ? 5
+            : 4;
+      const capped = isPushupGoal
+        ? (() => {
+            const warmups = rawEx.filter((ex) =>
+              PUSHUP_APPROVED_WARMUP_IDS.has(String(ex.exerciseId)),
+            );
+            const mains = rawEx.filter(
+              (ex) => !PUSHUP_APPROVED_WARMUP_IDS.has(String(ex.exerciseId)),
+            );
+            // Cap warm-ups and mains separately so warm-ups can never slice off main push-up work
+            const maxWarmups = minutesPerDay <= 15 ? 2 : 3;
+            const maxMains = Math.max(1, maxExercisesForSession - Math.min(warmups.length, maxWarmups));
+            const seenIds = new Set<string>();
+            const pickUnique = (items: typeof rawEx, limit: number) => {
+              const out: typeof rawEx = [];
+              for (const item of items) {
+                const id = String(item.exerciseId || '');
+                if (!id || seenIds.has(id)) continue;
+                seenIds.add(id);
+                out.push(item);
+                if (out.length >= limit) break;
+              }
+              return out;
+            };
+            const chosenWarmups = pickUnique(warmups, maxWarmups);
+            const chosenMains = pickUnique(mains, maxMains);
+            return [...chosenWarmups, ...chosenMains];
+          })()
+        : rawEx.slice(0, maxExercisesForSession);
       for (const ex of capped) {
         if (typeof ex.exerciseId !== 'string' || !validExerciseIds.has(ex.exerciseId)) {
           throw new Error(
@@ -879,6 +998,14 @@ function validateAndNormalizeMonthBlock(params: {
           );
         }
       }
+
+      // For Push-ups, keep warm-up exercises ordered BEFORE main exercises so every session flows safely
+      const orderedExercises = isPushupGoal
+        ? [
+            ...capped.filter((ex) => PUSHUP_APPROVED_WARMUP_IDS.has(String(ex.exerciseId))),
+            ...capped.filter((ex) => !PUSHUP_APPROVED_WARMUP_IDS.has(String(ex.exerciseId))),
+          ]
+        : capped;
 
       const programDay = expectedProgramDays[di];
       if (programDay < 1 || programDay > targetDays) {
@@ -893,7 +1020,7 @@ function validateAndNormalizeMonthBlock(params: {
           : 'strength';
 
       const maxSetsAllowed = conservativeWorkload ? 4 : 6;
-      const minRestAllowed = conservativeWorkload ? 45 : 20;
+      const baseMinRest = conservativeWorkload ? 45 : 20;
 
       return {
         dayNumber: di + 1,
@@ -911,15 +1038,19 @@ function validateAndNormalizeMonthBlock(params: {
         )
           .trim()
           .slice(0, 420),
-        exercises: capped.map((ex) => ({
-          exerciseId: String(ex.exerciseId),
-          sets: Math.min(maxSetsAllowed, Math.max(1, Math.round(Number(ex.sets) || 3))),
-          reps: String(ex.reps || '8–10 reps').trim().slice(0, 60),
-          restSeconds: Math.min(240, Math.max(minRestAllowed, Math.round(Number(ex.restSeconds) || 60))),
-          tempoNote: String(ex.tempoNote || 'Controlled tempo, steady breathing')
-            .trim()
-            .slice(0, 160),
-        })),
+        exercises: orderedExercises.map((ex) => {
+          const isWarmup = isPushupGoal && PUSHUP_APPROVED_WARMUP_IDS.has(String(ex.exerciseId));
+          const minRestAllowed = isWarmup ? 15 : baseMinRest;
+          return {
+            exerciseId: String(ex.exerciseId),
+            sets: Math.min(isWarmup ? 2 : maxSetsAllowed, Math.max(1, Math.round(Number(ex.sets) || (isWarmup ? 1 : 3)))),
+            reps: String(ex.reps || (isWarmup ? '30 sec' : '8–10 reps')).trim().slice(0, 60),
+            restSeconds: Math.min(240, Math.max(minRestAllowed, Math.round(Number(ex.restSeconds) || (isWarmup ? 20 : 60)))),
+            tempoNote: String(ex.tempoNote || (isWarmup ? 'Smooth warm-up pace' : 'Controlled tempo, steady breathing'))
+              .trim()
+              .slice(0, 160),
+          };
+        }),
       };
     });
 
@@ -1086,11 +1217,17 @@ async function generateMonthBlockWithRetry(params: {
   const personalisationDigest = buildPersonalisationDigest(assessment);
   const conservativeWorkload = isConservativeAssessment(difficulty, assessment);
   const sessionSizeRule =
-    minutesPerDay <= 20
-      ? `2–3 exercises per session (compact ~${minutesPerDay} min sessions)`
-      : minutesPerDay >= 40
-        ? `4–5 exercises on full sessions, 3 on light/recovery/closing sessions (~${minutesPerDay} min)`
-        : `3–4 exercises on full sessions, 2–3 on light/recovery/closing sessions (~${minutesPerDay} min)`;
+    goalId === 'pushups' && assessment.programKey !== 'full_body'
+      ? minutesPerDay <= 15
+        ? `4 exercises per training day: 2 Warm-up drills FIRST + 2 Main Push-up exercises (~${minutesPerDay} min)`
+        : minutesPerDay <= 20
+          ? `4–5 exercises per training day: 2–3 Warm-up drills FIRST + 2 Main Push-up exercises (~${minutesPerDay} min)`
+          : `5–6 exercises per training day: 3 Warm-up drills FIRST + 2–3 Main Push-up exercises (~${minutesPerDay} min)`
+      : minutesPerDay <= 20
+        ? `2–3 exercises per session (compact ~${minutesPerDay} min sessions)`
+        : minutesPerDay >= 40
+          ? `4–5 exercises on full sessions, 3 on light/recovery/closing sessions (~${minutesPerDay} min)`
+          : `3–4 exercises on full sessions, 2–3 on light/recovery/closing sessions (~${minutesPerDay} min)`;
 
   const prompt = `Design Month ${monthIndex} of a ${durationMonths}-month (EXACTLY ${totalDays} calendar days) personalized plan strictly for "${goalTitle}" (${directiveKey}).
 
@@ -1244,10 +1381,17 @@ app.post('/api/ai/generate-plan', aiRateLimit, async (req, res) => {
       ? assessment.equipment.map(String)
       : profile.equipment;
 
+  const programKey = typeof assessment.programKey === 'string' ? assessment.programKey : '';
+  const isPushupGoal = goalId === 'pushups' && programKey !== 'full_body';
+  const currentMaxReps =
+    typeof assessment.currentMaxReps === 'number' ? assessment.currentMaxReps : undefined;
+
   const filteredExercises = filterExercisesForServer({
     availableExercises: parsed.data.availableExercises,
     selectedEquipment,
     goalId,
+    programKey,
+    currentMaxReps,
   });
 
   if (filteredExercises.length === 0) {
@@ -1258,8 +1402,10 @@ app.post('/api/ai/generate-plan', aiRateLimit, async (req, res) => {
     return;
   }
 
-  const daysPerWeek = Math.min(5, Math.max(2, Number(assessment.daysPerWeek)));
-  const minutesPerDay = Math.min(90, Math.max(15, Number(assessment.minutesPerDay)));
+  const daysPerWeek = isPushupGoal
+    ? 5
+    : Math.min(5, Math.max(2, Number(assessment.daysPerWeek)));
+  const minutesPerDay = Math.min(90, Math.max(10, Number(assessment.minutesPerDay)));
   const todayIso = new Date().toISOString().slice(0, 10);
   const startDate = parsed.data.startDate || todayIso;
   const validExerciseIds = new Set(filteredExercises.map((e) => e.id));
@@ -1343,6 +1489,7 @@ app.post('/api/ai/generate-plan', aiRateLimit, async (req, res) => {
         .slice(0, 700),
       checkpoints: blocks.map((b) => b.checkpoint),
       startDate,
+      durationMonths,
       totalDays: targetDays,
       daysPerWeek,
       difficulty,
@@ -1515,6 +1662,13 @@ Follow these scenario rules strictly:
       .filter((change) => {
         if (!nextExerciseMap.has(change.exerciseId)) return false;
         if (goalFunctionalSet && !goalFunctionalSet.has(change.exerciseId)) return false;
+        if (
+          parsed.data.goalId === 'pushups' &&
+          !/full\s*body/i.test(parsed.data.planTitle) &&
+          !PUSHUP_APPROVED_EXERCISE_IDS.has(change.exerciseId)
+        ) {
+          return false;
+        }
         if (allowedPoolSet && !allowedPoolSet.has(change.exerciseId)) return false;
         return true;
       })

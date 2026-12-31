@@ -42,6 +42,8 @@ export interface AssessmentFieldDef {
   layout?: 'grid2' | 'grid3' | 'list';
   /** Optional compact visual reference beside a numeric input */
   visualRef?: AssessmentVisualKey;
+  /** Optional quick-tap visual preset cards for numeric inputs */
+  presets?: { value: string; label: string; sub?: string }[];
   /** Optional quick-tap suggestion chips for short text goals */
   suggestions?: string[];
   options?: AssessmentOption[];
@@ -66,6 +68,8 @@ export interface GoalAssessmentFlow {
   shortTitle: string;
   /** Non-diagnostic / functional-support reminder shown clearly where relevant */
   disclaimer?: string;
+  /** When set, locks this goal to a single programme duration (e.g. Push-ups = 1 month / 30 days). */
+  fixedDurationMonths?: PlanDurationMonths;
   steps: AssessmentStepDef[];
   /** Keys summarized on the final review screen */
   summaryFields: { id: string; label: string; suffix?: string }[];
@@ -133,187 +137,80 @@ const LEGACY_VALUE_LABELS: Record<string, string> = {
 };
 
 export const GOAL_ASSESSMENT_FLOWS: Record<AssessmentProgramKey, GoalAssessmentFlow> = {
-  /* ───────────────────────── 1. PUSH-UPS ───────────────────────── */
+  /* ───────────────────────── 1. PUSH-UPS (30 Days / 3 Questions) ───────────────────────── */
   pushups: {
     programKey: 'pushups',
     goalId: 'pushups',
-    title: 'Push-ups Assessment',
+    title: '30-Day Push-ups Setup',
     shortTitle: 'Push-ups',
+    fixedDurationMonths: 1,
     steps: [
       {
-        id: 'ability',
-        title: 'Your push-up starting point',
-        description: 'Pick the variation you can do with clean form and enter your best single set.',
+        id: 'pushup_setup',
+        title: '3 quick questions',
+        description:
+          'We combine these with your saved profile to build a realistic 30-day / 4-week plan.',
         fields: [
-          {
-            id: 'formVariation',
-            type: 'select',
-            label: 'Which push-up matches your clean form?',
-            required: true,
-            layout: 'grid2',
-            options: [
-              {
-                value: 'wall',
-                label: 'Wall push-up',
-                sub: 'Hands on wall',
-                visual: 'pushup_wall',
-              },
-              {
-                value: 'incline',
-                label: 'Incline push-up',
-                sub: 'Hands elevated',
-                visual: 'pushup_incline',
-              },
-              {
-                value: 'knee',
-                label: 'Knee push-up',
-                sub: 'Knees on mat',
-                visual: 'pushup_knee',
-              },
-              {
-                value: 'standard',
-                label: 'Standard push-up',
-                sub: 'Full floor plank',
-                visual: 'pushup_standard',
-              },
-            ],
-          },
           {
             id: 'currentMaxReps',
             type: 'number',
-            label: 'Max clean reps in one set',
-            helper: 'Enter 0 if starting on wall, incline, or knees.',
+            label: '1. Current max consecutive strict push-ups',
+            helper: 'Tap a card or enter your exact clean chest-to-floor reps.',
             required: true,
             min: 0,
             max: 150,
-            placeholder: 'e.g., 0, 8, 15',
+            placeholder: 'e.g., 3, 10, 20',
             unit: 'reps',
-          },
-        ],
-      },
-      {
-        id: 'experience_gear',
-        title: 'Experience & equipment',
-        fields: [
-          {
-            id: 'experience',
-            type: 'select',
-            label: 'Strength training experience',
-            required: true,
-            layout: 'grid3',
-            options: EXPERIENCE_OPTIONS,
-          },
-          {
-            id: 'equipment',
-            type: 'multiselect',
-            label: 'What can you use?',
-            helper: 'Select all that apply.',
-            required: true,
-            layout: 'grid2',
-            options: [
-              {
-                value: 'none',
-                label: 'No equipment',
-                sub: 'Bodyweight & floor',
-                visual: 'equip_none',
-                exclusive: true,
-              },
-              {
-                value: 'towel_or_mat',
-                label: 'Exercise mat',
-                sub: 'Knee & floor comfort',
-                visual: 'equip_mat',
-              },
-              {
-                value: 'chair_or_bench',
-                label: 'Chair or bench',
-                sub: 'Incline support',
-                visual: 'equip_chair',
-              },
-              {
-                value: 'wall',
-                label: 'Flat wall',
-                sub: 'Gentle pressing angle',
-                visual: 'equip_wall',
-              },
+            presets: [
+              { value: '0', label: '0', sub: 'Starting out' },
+              { value: '3', label: '3', sub: 'Beginner' },
+              { value: '8', label: '8', sub: 'Building' },
+              { value: '15', label: '15', sub: 'Solid' },
+              { value: '20', label: '20', sub: 'Strong' },
+              { value: '30', label: '30+', sub: 'Advanced' },
             ],
           },
-        ],
-      },
-      {
-        id: 'schedule',
-        title: 'Schedule & duration',
-        fields: [
           {
-            id: 'durationMonths',
-            type: 'duration',
-            label: 'Programme duration',
+            id: 'targetReps',
+            type: 'number',
+            label: '2. Target consecutive strict push-ups',
+            helper: 'Choose the milestone you are working toward over 30 days.',
             required: true,
-          },
-          {
-            id: 'daysPerWeek',
-            type: 'select',
-            label: 'Training days per week',
-            helper: 'Includes rest days between pressing sessions.',
-            required: true,
-            layout: 'grid2',
-            options: DAYS_PER_WEEK_OPTIONS,
+            min: 1,
+            max: 200,
+            placeholder: 'e.g., 15, 20, 30',
+            unit: 'reps',
+            presets: [
+              { value: '10', label: '10', sub: 'First milestone' },
+              { value: '15', label: '15', sub: 'Steady base' },
+              { value: '20', label: '20', sub: 'Strong set' },
+              { value: '30', label: '30', sub: 'Endurance' },
+              { value: '40', label: '40', sub: 'High control' },
+              { value: '50', label: '50', sub: 'Elite set' },
+            ],
           },
           {
             id: 'minutesPerDay',
             type: 'select',
-            label: 'Time per session',
+            label: '3. Available daily training time',
+            helper: 'Includes dynamic warm-up and recovery between sets.',
             required: true,
-            layout: 'grid2',
-            options: MINUTES_PER_DAY_OPTIONS,
-          },
-        ],
-      },
-      {
-        id: 'intensity_target',
-        title: 'Pace, target & notes',
-        fields: [
-          {
-            id: 'difficulty',
-            type: 'difficulty',
-            label: 'Training intensity',
-            helper: 'Controls weekly workload while keeping rest days safe.',
-            required: true,
-          },
-          {
-            id: 'targetPerformance',
-            type: 'text',
-            label: 'Your push-up target',
-            required: true,
-            maxLength: 140,
-            placeholder: 'e.g., 15 strict push-ups',
-            suggestions: [
-              'First 5 floor push-ups',
-              '15 clean push-ups',
-              'Stronger chest & arms',
+            layout: 'grid3',
+            options: [
+              { value: '10', label: '10 min', sub: 'Express' },
+              { value: '15', label: '15 min', sub: 'Compact' },
+              { value: '20', label: '20 min', sub: 'Balanced' },
+              { value: '30', label: '30 min', sub: 'Complete' },
+              { value: '40', label: '40 min', sub: 'Extended' },
             ],
-          },
-          {
-            id: 'painOrLimitations',
-            type: 'text',
-            label: 'Wrist, elbow, or shoulder notes',
-            helper: 'Leave blank if pain-free.',
-            required: false,
-            maxLength: 240,
-            placeholder: 'e.g., mild wrist stiffness on floor',
           },
         ],
       },
     ],
     summaryFields: [
-      { id: 'formVariation', label: 'Starting form' },
-      { id: 'currentMaxReps', label: 'Current max', suffix: 'reps' },
-      { id: 'experience', label: 'Experience' },
-      { id: 'equipment', label: 'Equipment' },
-      { id: 'daysPerWeek', label: 'Days / week' },
-      { id: 'minutesPerDay', label: 'Session length', suffix: 'min' },
-      { id: 'targetPerformance', label: 'Target' },
-      { id: 'painOrLimitations', label: 'Notes' },
+      { id: 'currentMaxReps', label: 'Current max strict push-ups', suffix: 'reps' },
+      { id: 'targetReps', label: 'Target strict push-ups', suffix: 'reps' },
+      { id: 'minutesPerDay', label: 'Daily training time', suffix: 'min' },
     ],
   },
 
@@ -1543,16 +1440,24 @@ export function normalizeSavedAssessmentAnswers(
       if (f.type === 'multiselect') {
         next[f.id] = Array.isArray(val) ? val.map(String) : [];
       } else if (val !== undefined && val !== null) {
-        let strVal = String(val);
-        // Migrate legacy Push-up formVariation values cleanly
-        if (programKey === 'pushups' && f.id === 'formVariation') {
-          if (strVal === 'wall_or_incline') strVal = 'incline';
-          else if (strVal === 'partial_floor') strVal = 'knee';
-          else if (strVal === 'controlled_floor' || strVal === 'strict_paused') {
-            strVal = 'standard';
-          }
-        }
-        next[f.id] = strVal;
+        next[f.id] = String(val);
+      } else if (
+        programKey === 'pushups' &&
+        f.id === 'targetReps' &&
+        typeof src.targetPerformance === 'string'
+      ) {
+        const match = src.targetPerformance.match(/\d+/);
+        next[f.id] = match ? match[0] : '';
+      } else if (
+        programKey === 'pushups' &&
+        f.id === 'minutesPerDay' &&
+        src.minutesPerDay !== undefined
+      ) {
+        const mins = Number(src.minutesPerDay);
+        const allowed = ['10', '15', '20', '30', '40'];
+        next[f.id] = allowed.reduce((best, curr) =>
+          Math.abs(Number(curr) - mins) < Math.abs(Number(best) - mins) ? curr : best,
+        );
       } else {
         next[f.id] = '';
       }
@@ -1656,9 +1561,10 @@ export function buildAssessmentAnswersPayload(
   profileAge?: number,
   difficulty?: ProgramDifficulty,
 ): Record<string, string | number | boolean | string[]> {
+  const effectiveDuration: PlanDurationMonths = flow.fixedDurationMonths || durationMonths;
   const payload: Record<string, string | number | boolean | string[]> = {
     programKey: flow.programKey,
-    durationMonths,
+    durationMonths: effectiveDuration,
   };
   if (
     difficulty === 'beginner' ||
@@ -1692,6 +1598,16 @@ export function buildAssessmentAnswersPayload(
           payload[field.id] = str.slice(0, field.maxLength || 260);
         }
       }
+    }
+  }
+
+  // Push-ups specific: lock 30-day schedule and synthesize targetPerformance + balanced 5-day week cadence
+  if (flow.programKey === 'pushups') {
+    payload.durationMonths = 1;
+    payload.daysPerWeek = 5;
+    const targetReps = Number(payload.targetReps);
+    if (Number.isFinite(targetReps) && targetReps > 0) {
+      payload.targetPerformance = `${Math.round(targetReps)} consecutive strict push-ups`;
     }
   }
   return payload;

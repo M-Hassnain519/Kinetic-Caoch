@@ -115,8 +115,10 @@ export async function requestAIPlan(params: {
           ? 'challenging'
           : 'normal');
 
-  const targetDays = getTargetDaysForDuration(params.durationMonths);
-  const expectedWeeks = getStorageWeekCountForDuration(params.durationMonths);
+  const isPushupGoal = params.goalId === 'pushups' && !params.fullBody && programKey !== 'full_body';
+  const effectiveDuration: PlanDurationMonths = isPushupGoal ? 1 : params.durationMonths;
+  const targetDays = getTargetDaysForDuration(effectiveDuration);
+  const expectedWeeks = getStorageWeekCountForDuration(effectiveDuration);
 
   // Filter exercise library strictly against user's selected equipment BEFORE sending to AI
   const exercisePool = resolveAvailableExercisesForPlan({
@@ -154,7 +156,7 @@ export async function requestAIPlan(params: {
       body: JSON.stringify({
         goalId: params.goalId,
         goalTitle: resolvedGoalTitle,
-        durationMonths: params.durationMonths,
+        durationMonths: effectiveDuration,
         totalDays: targetDays,
         difficulty: resolvedDifficulty,
         startDate: params.startDate,
@@ -173,6 +175,8 @@ export async function requestAIPlan(params: {
         },
         assessment: {
           ...params.assessment,
+          durationMonths: effectiveDuration,
+          ...(isPushupGoal ? { daysPerWeek: 5 } : {}),
           difficulty: resolvedDifficulty,
         },
         availableExercises,
@@ -199,7 +203,7 @@ export async function requestAIPlan(params: {
     throw new Error('Could not verify programme source. Please try again.');
   }
 
-  const expectedDaysPerWeek = Number(params.assessment.daysPerWeek);
+  const expectedDaysPerWeek = isPushupGoal ? 5 : Number(params.assessment.daysPerWeek);
   const rawWeeks = Array.isArray(data.plan.weeks) ? data.plan.weeks : [];
 
   // Strictly validate complete storage week count (5 / 9 / 12 covering exact 30 / 60 / 90 days)
@@ -226,7 +230,7 @@ export async function requestAIPlan(params: {
       );
     }
     const expectedProgramDays = getProgramDaysForWeekBucket(
-      params.durationMonths,
+      effectiveDuration,
       expectedWeekNum,
       expectedDaysPerWeek || 3,
     );
@@ -313,8 +317,8 @@ export async function requestAIPlan(params: {
     goalTitle: resolvedGoalTitle,
     planTitle:
       data.plan.planTitle ||
-      `${resolvedGoalTitle} — ${params.durationMonths}-Month Plan (${targetDays} days)`,
-    durationMonths: params.durationMonths,
+      `${resolvedGoalTitle} — ${effectiveDuration === 1 ? '30-Day' : `${effectiveDuration}-Month`} Plan (${targetDays} days)`,
+    durationMonths: effectiveDuration,
     startDate: data.plan.startDate || params.startDate,
     targetFocus: targetLabel,
     experienceLevel: params.profile.experience as ExperienceLevel,

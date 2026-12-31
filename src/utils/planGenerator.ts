@@ -1,6 +1,7 @@
 import {
   FUNCTIONAL_SUPPORT_EDUCATIONAL_NOTES,
   isFunctionalSupportGoal,
+  isPushupWarmupExercise,
   resolveAvailableExercisesForPlan,
   resolveFunctionalSupportGoalId,
 } from '../data/exercises';
@@ -33,7 +34,391 @@ interface LocalPlanInput {
   equipment?: string[];
   startDate?: string;
   fullBody?: boolean;
+  age?: number;
+  heightCm?: number;
+  weightKg?: number;
+  gender?: string;
   assessment: Record<string, string | number | boolean | string[]>;
+}
+
+/**
+ * Dedicated 30-day / 4-week Push-ups local coaching engine.
+ * - Uses ONLY approved Push-up warm-up + main exercises filtered by equipment & ability.
+ * - Weighs profile context (age, body size, experience) alongside actual push-up capacity
+ *   — never using BMI alone to prescribe intensity.
+ * - Orders Warm-up drills FIRST, Main Push-up work SECOND on every training day.
+ */
+function buildPushup30DayLocalPlan(input: LocalPlanInput): TrainingPlan {
+  const goal = getGoalById('pushups')!;
+  const selectedEquipment =
+    input.equipment ||
+    (Array.isArray(input.assessment.equipment)
+      ? input.assessment.equipment.map(String)
+      : ['none']);
+  const available = resolveAvailableExercisesForPlan({
+    goalId: 'pushups',
+    programKey: 'pushups',
+    fullBody: false,
+    selectedEquipment,
+  });
+  const byId = new Map(available.map((ex) => [ex.id, ex]));
+  const has = (id: string) => byId.has(id);
+
+  const startDate = input.startDate || new Date().toISOString().slice(0, 10);
+  const currentMax = Math.max(0, Math.round(Number(input.assessment.currentMaxReps ?? 0)));
+  const rawTarget = Number(input.assessment.targetReps ?? 0);
+  const targetReps =
+    Number.isFinite(rawTarget) && rawTarget >= 1
+      ? Math.max(currentMax, Math.round(rawTarget))
+      : Math.max(currentMax + 8, 10);
+  const minutesPerDay = Math.min(90, Math.max(10, Number(input.assessment.minutesPerDay || 20)));
+  const age = Number(input.age ?? input.assessment.age ?? 28);
+  const weightKg = Number(input.weightKg ?? 0);
+  const isBeginner = currentMax <= 5;
+  const isStrong = currentMax >= 15;
+  const recoveryBufferSec = (age >= 42 ? 15 : 0) + (weightKg >= 95 ? 10 : 0);
+
+  const difficulty: ProgramDifficulty = isBeginner
+    ? 'beginner'
+    : currentMax >= 20
+      ? 'challenging'
+      : 'normal';
+
+  const pickWarmups = (variant: 'standard' | 'recovery'): PlanExercise[] => {
+    const baseDrills: PlanExercise[] = [];
+    if (has('wrist-circles-stretch')) {
+      baseDrills.push({
+        exerciseId: 'wrist-circles-stretch',
+        sets: 1,
+        reps: '30 sec',
+        restSeconds: 15,
+        tempoNote: 'Smooth circles both directions, gentle finger stretch',
+      });
+    }
+    if (has('arm-circles')) {
+      baseDrills.push({
+        exerciseId: 'arm-circles',
+        sets: 1,
+        reps: '30 sec',
+        restSeconds: 15,
+        tempoNote: '15s forward, 15s backward, shoulders down',
+      });
+    }
+    if (variant === 'standard' && has('arm-crossovers') && minutesPerDay >= 15) {
+      baseDrills.push({
+        exerciseId: 'arm-crossovers',
+        sets: 1,
+        reps: '30 sec',
+        restSeconds: 15,
+        tempoNote: 'Open chest wide, alternate top arm smoothly',
+      });
+    }
+    if (has('scapular-pushup') && (minutesPerDay >= 20 || variant === 'recovery')) {
+      baseDrills.push({
+        exerciseId: 'scapular-pushup',
+        sets: variant === 'recovery' ? 2 : 1,
+        reps: '8–10 reps',
+        restSeconds: 30,
+        tempoNote: 'Arms locked straight, glide shoulder blades cleanly',
+      });
+    }
+    const easyPushId = has('incline-pushup')
+      ? 'incline-pushup'
+      : has('knee-pushup') && (variant === 'recovery' || !isBeginner)
+        ? 'knee-pushup'
+        : null;
+    if (easyPushId && (minutesPerDay >= 20 || isBeginner || variant === 'recovery')) {
+      baseDrills.push({
+        exerciseId: easyPushId,
+        sets: variant === 'recovery' ? 2 : 1,
+        reps: isBeginner ? '6–8 easy reps' : '8–10 easy reps',
+        restSeconds: 35,
+        tempoNote: 'Warm up chest and triceps, leave plenty in reserve',
+      });
+    }
+    const maxWarmups = minutesPerDay <= 15 ? 2 : 3;
+    return baseDrills.slice(0, variant === 'recovery' ? 3 : maxWarmups);
+  };
+
+  const makeMainForDay = (weekNum: number, sessionIdx: number, isCheckDay: boolean): PlanExercise[] => {
+    const bump = weekNum === 1 ? 0 : weekNum === 2 ? 1 : weekNum === 3 ? 2 : weekNum === 4 ? 1 : 0;
+    const isDeloadWeek = weekNum === 4;
+    const baseStrictRest = (isBeginner ? 90 : isStrong ? 60 : 75) + recoveryBufferSec;
+
+    if (isCheckDay) {
+      const checkSets = 1;
+      const checkRepLabel = isBeginner
+        ? `Max clean reps (aim ${Math.max(currentMax + 1, Math.min(targetReps, currentMax + 3))}+)`
+        : `Max clean reps (target ${Math.min(targetReps, currentMax + 4)}+ reps)`;
+      return [
+        ...(has('strict-pushup')
+          ? [
+              {
+                exerciseId: 'strict-pushup',
+                sets: checkSets,
+                reps: checkRepLabel,
+                restSeconds: 120 + recoveryBufferSec,
+                tempoNote: 'Full chest-to-floor range, stop before form breaks',
+              },
+            ]
+          : []),
+      ];
+    }
+
+    const strictWorkReps = (() => {
+      if (currentMax === 0) return null;
+      if (isBeginner) {
+        const base = Math.max(1, Math.min(3, Math.round(currentMax * 0.55)));
+        const low = weekNum === 1 ? base : weekNum === 2 ? base : weekNum === 3 ? base + 1 : base;
+        const high = weekNum === 1 ? base : weekNum === 2 ? base + 1 : weekNum === 3 ? base + 2 : base + 1;
+        return low === high ? `${low} clean reps` : `${low}–${high} reps`;
+      }
+      const ratio = isDeloadWeek ? 0.55 : isStrong ? 0.65 : 0.6;
+      const low = Math.max(4, Math.round(currentMax * ratio) + bump);
+      return `${low}–${low + 2} reps`;
+    })();
+
+    const mainList: PlanExercise[] = [];
+
+    if (isBeginner) {
+      // Strictly NO diamond, pike, or decline push-ups for <= 5-rep beginners!
+      const primaryAssistId = has('incline-pushup') ? 'incline-pushup' : 'knee-pushup';
+      if (currentMax > 0 && has('strict-pushup') && sessionIdx !== 4) {
+        mainList.push({
+          exerciseId: 'strict-pushup',
+          sets: sessionIdx === 1 ? 3 : 2,
+          reps: strictWorkReps || '1–2 reps',
+          restSeconds: baseStrictRest,
+          tempoNote: 'Crisp full range, stop with 1 clean rep in reserve',
+        });
+      }
+      if (currentMax >= 2 && has('pause-pushup') && sessionIdx === 2 && !isDeloadWeek) {
+        mainList.push({
+          exerciseId: 'pause-pushup',
+          sets: 2,
+          reps: `${Math.max(1, Math.min(3, currentMax - 1))} reps (2s pause)`,
+          restSeconds: baseStrictRest + 15,
+          tempoNote: 'Hold chest 2s just above floor without sagging',
+        });
+      }
+      if (has(primaryAssistId)) {
+        const assistLow = 6 + bump + (sessionIdx === 1 ? 1 : 0);
+        mainList.push({
+          exerciseId: primaryAssistId,
+          sets: isDeloadWeek ? 2 : 3,
+          reps: `${assistLow}–${assistLow + 2} reps`,
+          restSeconds: 60 + recoveryBufferSec,
+          tempoNote: '2s smooth lower, steady exhale pressing up',
+        });
+      }
+      return mainList.slice(0, minutesPerDay <= 15 ? 2 : 3);
+    }
+
+    // Intermediate / Strong (>= 6 strict push-ups, e.g. Profile B: 20 -> 30)
+    const primarySets = isDeloadWeek ? 3 : sessionIdx === 1 ? 4 : 3;
+    const altOrder =
+      sessionIdx === 0
+        ? ['strict-pushup', 'pause-pushup']
+        : sessionIdx === 1
+          ? ['strict-pushup', has('decline-pushup') ? 'decline-pushup' : 'diamond-pushup']
+          : sessionIdx === 2
+            ? ['pause-pushup', 'pike-pushup']
+            : ['diamond-pushup', has('decline-pushup') ? 'decline-pushup' : 'strict-pushup'];
+
+    for (const id of altOrder) {
+      if (!has(id) || mainList.some((m) => m.exerciseId === id)) continue;
+      if (id === 'strict-pushup') {
+        mainList.push({
+          exerciseId: 'strict-pushup',
+          sets: primarySets,
+          reps: strictWorkReps || '10–12 reps',
+          restSeconds: baseStrictRest,
+          tempoNote: '2s lower, chest near floor, crisp drive up',
+        });
+      } else if (id === 'pause-pushup') {
+        const pLow = Math.max(4, Math.round(currentMax * 0.42) + bump);
+        mainList.push({
+          exerciseId: 'pause-pushup',
+          sets: isDeloadWeek ? 2 : 3,
+          reps: `${pLow}–${pLow + 2} reps (2s pause)`,
+          restSeconds: baseStrictRest + 15,
+          tempoNote: '2-second bottom pause hovering above the floor',
+        });
+      } else if (id === 'diamond-pushup') {
+        const dLow = Math.max(4, Math.round(currentMax * 0.4) + bump);
+        mainList.push({
+          exerciseId: 'diamond-pushup',
+          sets: isDeloadWeek ? 2 : 3,
+          reps: `${dLow}–${dLow + 2} reps`,
+          restSeconds: baseStrictRest + 10,
+          tempoNote: 'Elbows tucked close to ribs, steady triceps lock',
+        });
+      } else if (id === 'pike-pushup') {
+        const pkLow = Math.max(5, Math.min(12, Math.round(currentMax * 0.35) + bump));
+        mainList.push({
+          exerciseId: 'pike-pushup',
+          sets: isDeloadWeek ? 2 : 3,
+          reps: `${pkLow}–${pkLow + 2} reps`,
+          restSeconds: baseStrictRest + 10,
+          tempoNote: 'Hips high, lower head forward between hands',
+        });
+      } else if (id === 'decline-pushup') {
+        const decLow = Math.max(5, Math.round(currentMax * 0.45) + bump);
+        mainList.push({
+          exerciseId: 'decline-pushup',
+          sets: isDeloadWeek ? 2 : 3,
+          reps: `${decLow}–${decLow + 2} reps`,
+          restSeconds: baseStrictRest + 15,
+          tempoNote: 'Feet elevated on sturdy surface, braced flat torso',
+        });
+      }
+    }
+
+    if (minutesPerDay >= 30 && mainList.length < 3 && has('strict-pushup') && !mainList.some((m) => m.exerciseId === 'strict-pushup')) {
+      mainList.push({
+        exerciseId: 'strict-pushup',
+        sets: 2,
+        reps: strictWorkReps || '8–10 reps',
+        restSeconds: baseStrictRest,
+        tempoNote: 'Smooth volume finisher with 2 clean reps in reserve',
+      });
+    }
+    return mainList.slice(0, minutesPerDay <= 15 ? 2 : 3);
+  };
+
+  const sessionTitles = [
+    'Technique & Control',
+    'Volume Build',
+    'Tempo & Pause Strength',
+    isBeginner ? 'Foundation Consolidation' : 'Variation & Endurance',
+    'Active Recovery & Mobility',
+  ];
+  const weekFocusLabels = [
+    'Foundation & Form',
+    'Steady Volume Build',
+    'Control & Variation',
+    'Recovery Taper & Readiness',
+    'Final Performance Check',
+  ];
+
+  const weeks: PlanWeek[] = [];
+  for (let w = 1; w <= 5; w++) {
+    const programDays = getProgramDaysForWeekBucket(1, w, 5);
+    const days: PlanDay[] = programDays.map((programDay, idxZero) => {
+      const isFinalCheck = w === 5 || programDay === 29;
+      const isMidCheck = programDay === 15;
+      const isRecoveryDay = !isFinalCheck && !isMidCheck && idxZero === 4;
+
+      const warmups = pickWarmups(isRecoveryDay ? 'recovery' : 'standard');
+      const main = isRecoveryDay ? [] : makeMainForDay(w, idxZero, isFinalCheck || isMidCheck);
+      // Guarantee every Push-up day orders warm-up first, main second
+      const dayExercises = [...warmups, ...main];
+      // Prevent duplicates while preserving warm-up-first ordering
+      const seen = new Set<string>();
+      const deduped = dayExercises.filter((ex) => {
+        if (seen.has(ex.exerciseId)) return false;
+        seen.add(ex.exerciseId);
+        return true;
+      });
+      const ordered = [
+        ...deduped.filter((ex) => isPushupWarmupExercise(ex.exerciseId)),
+        ...deduped.filter((ex) => !isPushupWarmupExercise(ex.exerciseId)),
+      ];
+
+      const coachingNote = isFinalCheck
+        ? `Day ${programDay} strict check-in: warm up thoroughly, then test one clean unbroken set toward ${targetReps} reps.`
+        : isMidCheck
+          ? 'Mid-plan check-in: log honest clean reps with zero hip sag to guide Weeks 3–4.'
+          : isRecoveryDay
+            ? 'Light upper-body mobility and easy activation to keep wrists and shoulders fresh.'
+            : isBeginner
+              ? `Keep every strict rep crisp with ${baseBeginnerCue(currentMax)}. Rest fully between sets.`
+              : `Leave 1–2 clean reps in reserve on every set. Focus on steady tempo toward ${targetReps} reps.`;
+
+      return {
+        id: `w${w}-d${idxZero + 1}-pushups`,
+        dayNumber: idxZero + 1,
+        programDay,
+        weekDay: ((programDay - 1) % 7) + 1,
+        scheduledDate: addDaysIso(startDate, programDay - 1),
+        title: isFinalCheck
+          ? 'Final Push-up Performance Check'
+          : isMidCheck
+            ? 'Mid-Plan Check & Control'
+            : sessionTitles[idxZero] || `Push-ups Day ${programDay}`,
+        sessionType: isRecoveryDay ? 'recovery' : idxZero === 2 ? 'skill' : 'strength',
+        estimatedMinutes: isRecoveryDay ? Math.max(10, Math.min(15, minutesPerDay)) : Math.min(60, minutesPerDay),
+        coachingNote,
+        exercises: ordered,
+      };
+    });
+
+    weeks.push({
+      weekNumber: w,
+      focus: weekFocusLabels[w - 1],
+      progressionFocus:
+        w === 4
+          ? 'Ease fatigue while keeping clean pressing speed ahead of Day 29.'
+          : w === 5
+            ? 'Confirm progress with one calm strict benchmark set.'
+            : 'Progress working reps gradually while keeping warm-ups crisp.',
+      recoveryGuidance:
+        age >= 42
+          ? 'Prioritize sleep, gentle wrist warm-ups, and full 48h recovery between hard pressing days.'
+          : 'Rest days sit between pressing blocks — hydrate and recover so every rep stays strict.',
+      days,
+    });
+  }
+
+  const nowIso = new Date().toISOString();
+  return {
+    id: `plan-pushups-${Date.now()}`,
+    goalId: 'pushups',
+    goalTitle: goal.title,
+    planTitle: `30-Day Push-ups — ${currentMax} → ${targetReps} Reps`,
+    durationMonths: 1,
+    startDate,
+    difficulty,
+    experienceLevel: input.experience,
+    daysPerWeek: 5,
+    targetFocus: `${targetReps} consecutive strict push-ups`,
+    summary: `A 30-day / 4-week Push-ups plan starting from ${currentMax} strict reps toward ${targetReps} reps (~${minutesPerDay} min/day). Generated locally using your profile and approved warm-up + main exercises.`,
+    objectives: [
+      'Open every training day with wrist, shoulder, and chest mobility warm-ups.',
+      `Build clean submaximal pressing volume from your ${currentMax}-rep baseline.`,
+      'Track Week 2 (Day 15) and Final (Day 29) strict-rep performance checks.',
+    ],
+    recoveryConsiderations: [
+      'Scheduled active recovery and rest days protect wrists, elbows, and shoulders.',
+      'Never force painful or sagging reps — stop each set with clean control.',
+    ],
+    progressionCriteria: [
+      'Add reps only when every set finishes cleanly with steady tempo.',
+      'Use Day 15 check-in performance to confirm Week 3–4 readiness.',
+    ],
+    safetyCaveat: goal.medicalLimitationNote,
+    checkpoints: [
+      {
+        week: 3,
+        label: 'Day 15 Check-in',
+        guidance: 'Test one calm strict set after warm-up and compare against Day 1.',
+      },
+      {
+        week: 5,
+        label: 'Day 29 Final Check',
+        guidance: 'Complete one fresh strict benchmark set and log your honest result.',
+      },
+    ],
+    weeks,
+    source: 'local_engine',
+    status: 'active',
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+}
+
+function baseBeginnerCue(currentMax: number): string {
+  return currentMax === 0 ? 'easy incline or knee angles' : 'controlled full chest-to-floor reps';
 }
 
 /**
@@ -42,6 +427,15 @@ interface LocalPlanInput {
  * the server AI endpoint is unavailable — never disguising itself as AI.
  */
 export function buildLocalStructuredPlan(input: LocalPlanInput): TrainingPlan {
+  const isFullBodyEarly = Boolean(
+    input.fullBody ||
+      (typeof input.assessment.programKey === 'string' &&
+        input.assessment.programKey === 'full_body'),
+  );
+  if (input.goalId === 'pushups' && !isFullBodyEarly) {
+    return buildPushup30DayLocalPlan(input);
+  }
+
   const goal = getGoalById(input.goalId)!;
   const programKey =
     typeof input.assessment.programKey === 'string'

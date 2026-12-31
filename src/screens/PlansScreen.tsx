@@ -5,13 +5,16 @@ import {
   CheckCircle2,
   ChevronDown,
   Clock,
+  Dumbbell,
+  Flame,
+  HeartPulse,
   Lock,
   Play,
   Plus,
   Trash2,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { getExerciseById } from '../data/exercises';
+import { getExerciseById, isPushupWarmupExercise } from '../data/exercises';
 import { ExerciseVisual } from '../components/ExerciseVisual';
 import { ExerciseDemoPlayer } from '../components/ExerciseDemoPlayer';
 import {
@@ -369,9 +372,143 @@ export const PlansScreen: React.FC<PlansScreenProps> = ({
         </div>
       )}
 
-      {currentPlan && (
+      {currentPlan && (() => {
+        const isPushupPlan =
+          currentPlan.goalId === 'pushups' && !/full\s*body/i.test(currentPlan.goalTitle);
+        return (
         <div className="space-y-4">
           {/* A. PLAN OVERVIEW */}
+          {isPushupPlan ? (
+            <section className="rounded-2xl overflow-hidden border border-[#087F73]/30 shadow-sm bg-white dark:bg-slate-900">
+              <div className="relative bg-gradient-to-br from-[#101B3D] via-[#0B3C49] to-[#087F73] text-white p-4 sm:p-5 space-y-4">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-bold uppercase tracking-[0.12em] text-[#FFB39F]">
+                      30 Days / 4 Weeks · Push-ups
+                    </p>
+                    <h2 className="mt-1 font-display text-xl sm:text-2xl font-extrabold tracking-tight text-white">
+                      {currentPlan.planTitle}
+                    </h2>
+                    {currentPlan.targetFocus && (
+                      <p className="mt-0.5 text-xs text-white/80">
+                        Goal: {currentPlan.targetFocus}
+                      </p>
+                    )}
+                  </div>
+                  {confirmDeleteId === currentPlan.id ? (
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void deletePlan(currentPlan.id);
+                          setConfirmDeleteId(null);
+                        }}
+                        className="min-h-[34px] px-3 rounded-lg bg-red-600 text-white text-xs font-semibold"
+                      >
+                        Delete
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(null)}
+                        className="min-h-[34px] px-2 text-xs text-white/80"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteId(currentPlan.id)}
+                      aria-label="Delete plan"
+                      className="inline-flex items-center gap-1 min-h-[34px] px-2.5 rounded-lg bg-white/10 hover:bg-white/20 text-xs text-white/90 shrink-0 transition-colors"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span className="hidden sm:inline">Delete</span>
+                    </button>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-3 gap-2">
+                  <div className="rounded-xl bg-white/10 backdrop-blur-sm px-3 py-2.5">
+                    <p className="text-[10px] font-semibold uppercase tracking-wide text-white/70">
+                      Current
+                    </p>
+                    <p className="mt-0.5 font-display text-sm sm:text-base font-extrabold tabular-nums">
+                      {currentProgramDay?.label || 'Day 1'} / W{selectedWeekNum}
+                    </p>
+                  </div>
+                  <div className="rounded-xl bg-white/10 backdrop-blur-sm px-3 py-2.5">
+                    <p className="text-[10px] font-semibold uppercase tracking-wide text-white/70">
+                      Sessions
+                    </p>
+                    <p className="mt-0.5 font-display text-sm sm:text-base font-extrabold tabular-nums">
+                      {completionStats.done}/{completionStats.total}
+                    </p>
+                  </div>
+                  <div className="rounded-xl bg-white/10 backdrop-blur-sm px-3 py-2.5">
+                    <p className="text-[10px] font-semibold uppercase tracking-wide text-white/70">
+                      Progress
+                    </p>
+                    <p className="mt-0.5 font-display text-sm sm:text-base font-extrabold text-[#7FF0DF] tabular-nums">
+                      {completionStats.pct}%
+                    </p>
+                  </div>
+                </div>
+
+                <div
+                  role="progressbar"
+                  aria-valuenow={completionStats.pct}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-label="Push-ups completion percentage"
+                  className="h-2 w-full rounded-full bg-white/20 overflow-hidden"
+                >
+                  <div
+                    className="h-full rounded-full bg-[#FF795B] transition-all duration-300"
+                    style={{ width: `${completionStats.pct}%` }}
+                  />
+                </div>
+              </div>
+              <details className="group border-t border-slate-100 dark:border-slate-800">
+                <summary className="px-4 sm:px-5 py-3 flex items-center justify-between gap-2 cursor-pointer select-none text-xs font-medium text-[var(--kc-accent-text)] min-h-[42px]">
+                  <span>Plan overview, checkpoints &amp; safety</span>
+                  <ChevronDown
+                    className="w-4 h-4 transition-transform group-open:rotate-180 shrink-0"
+                    aria-hidden="true"
+                  />
+                </summary>
+                <div className="px-4 sm:px-5 pb-4 pt-1 space-y-3 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
+                  {currentPlan.summary && <p>{currentPlan.summary}</p>}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <h3 className="font-semibold text-slate-900 dark:text-slate-100">Objectives</h3>
+                      <ul className="mt-1 space-y-1 list-disc list-inside">
+                        {currentPlan.objectives.map((o, i) => (
+                          <li key={i}>{o}</li>
+                        ))}
+                      </ul>
+                    </div>
+                    <div>
+                      <h3 className="font-semibold text-slate-900 dark:text-slate-100">Checkpoints</h3>
+                      <ul className="mt-1 space-y-1">
+                        {currentPlan.checkpoints.map((cp, i) => (
+                          <li key={i}>
+                            <span className="font-medium text-slate-800 dark:text-slate-200 tabular-nums">
+                              W{cp.week}:
+                            </span>{' '}
+                            {cp.label} — {cp.guidance}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-500 pt-2 border-t border-slate-100 dark:border-slate-800">
+                    {currentPlan.safetyCaveat}
+                  </p>
+                </div>
+              </details>
+            </section>
+          ) : (
           <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
             <div className="p-4 sm:p-5 space-y-3">
               <div className="flex items-start justify-between gap-3">
@@ -557,6 +694,7 @@ export const PlansScreen: React.FC<PlansScreenProps> = ({
               </div>
             </details>
           </section>
+          )}
 
           {/* B. FULL-DURATION MONTHLY CALENDAR */}
           <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 sm:p-5 space-y-3">
@@ -834,19 +972,27 @@ export const PlansScreen: React.FC<PlansScreenProps> = ({
                       <Clock className="w-3.5 h-3.5" aria-hidden="true" />
                       ~{selectedCell.session.estimatedMinutes} min
                     </span>
+                    {isPushupPlan && (
+                      <span className="tabular-nums font-medium text-slate-700 dark:text-slate-300">
+                        {selectedCell.session.exercises.length} exercises
+                      </span>
+                    )}
                   </div>
 
                   <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
                     {selectedCell.session.adaptationNote || selectedCell.session.coachingNote}
                   </p>
 
-                  {/* Full exercise list with animated demo, sets/reps, rest durations & concise instructions */}
-                  <div className="divide-y divide-slate-100 dark:divide-slate-800 border-t border-slate-100 dark:border-slate-800">
-                    {selectedCell.session.exercises.map((pe, idx) => {
+                  {/* Full exercise list: grouped into Warm-up / Main Workout / Recovery for Push-ups */}
+                  {(() => {
+                    const renderExRow = (
+                      pe: PlanDay['exercises'][number],
+                      globalIdx: number,
+                    ) => {
                       const ex = getExerciseById(pe.exerciseId);
-                      const isLastEx = idx === selectedCell.session!.exercises.length - 1;
-                      const betweenExRest = Math.min(120, Math.max(45, pe.restSeconds + 15));
-                      const rowKey = `${currentPlan.id}-${selectedCellKey || 'sel'}-${pe.exerciseId}-${idx}`;
+                      const isLastEx = globalIdx === selectedCell.session!.exercises.length - 1;
+                      const betweenExRest = Math.min(120, Math.max(30, pe.restSeconds + 15));
+                      const rowKey = `${currentPlan.id}-${selectedCellKey || 'sel'}-${pe.exerciseId}-${globalIdx}`;
                       const isOpen = expandedExKey === rowKey;
                       return (
                         <details
@@ -859,10 +1005,10 @@ export const PlansScreen: React.FC<PlansScreenProps> = ({
                               return prev === rowKey ? null : prev;
                             });
                           }}
-                          className="group py-3"
+                          className="group py-2.5"
                         >
-                          <summary className="flex items-center justify-between gap-3 cursor-pointer select-none min-w-0 list-none">
-                            <div className="flex items-center gap-3 min-w-0">
+                          <summary className="flex items-center justify-between gap-2.5 cursor-pointer select-none min-w-0 list-none">
+                            <div className="flex items-center gap-3 min-w-0 flex-1">
                               {ex && (
                                 <div className="w-12 h-10 shrink-0">
                                   <ExerciseVisual
@@ -874,20 +1020,41 @@ export const PlansScreen: React.FC<PlansScreenProps> = ({
                                   />
                                 </div>
                               )}
-                              <div className="min-w-0">
-                                <p className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
-                                  {idx + 1}. {ex?.name || pe.exerciseId}
+                              <div className="min-w-0 flex-1">
+                                <p
+                                  className={`text-sm font-semibold text-slate-900 dark:text-slate-100 ${
+                                    isPushupPlan ? 'leading-snug' : 'truncate'
+                                  }`}
+                                >
+                                  {globalIdx + 1}. {ex?.name || pe.exerciseId}
                                 </p>
-                                <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                                  Rest {pe.restSeconds}s between sets
-                                  {!isLastEx ? ` · ${betweenExRest}s before next` : ''}
-                                </p>
+                                {isPushupPlan ? (
+                                  <p className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-300 tabular-nums">
+                                    <span className="font-mono font-semibold text-slate-800 dark:text-slate-100">
+                                      {pe.sets} × {pe.reps}
+                                    </span>
+                                    <span className="text-slate-400 dark:text-slate-500"> · </span>
+                                    <span>Rest {pe.restSeconds}s</span>
+                                  </p>
+                                ) : (
+                                  <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                                    Rest {pe.restSeconds}s
+                                    {!isLastEx ? ` · ${betweenExRest}s before next` : ''}
+                                  </p>
+                                )}
                               </div>
                             </div>
                             <div className="flex items-center gap-2 shrink-0">
-                              <span className="font-mono text-xs font-semibold text-slate-800 dark:text-slate-100 whitespace-nowrap tabular-nums">
-                                {pe.sets} × {pe.reps}
-                              </span>
+                              {!isPushupPlan && (
+                                <span className="font-mono text-xs font-semibold text-slate-800 dark:text-slate-100 whitespace-nowrap tabular-nums">
+                                  {pe.sets} × {pe.reps}
+                                </span>
+                              )}
+                              {isPushupPlan && (
+                                <span className="text-[10px] font-semibold uppercase tracking-wide text-[#087F73] dark:text-[#5EEAD4]">
+                                  3D
+                                </span>
+                              )}
                               <ChevronDown
                                 className="w-4 h-4 text-slate-400 transition-transform group-open:rotate-180"
                                 aria-hidden="true"
@@ -895,7 +1062,7 @@ export const PlansScreen: React.FC<PlansScreenProps> = ({
                             </div>
                           </summary>
 
-                          <div className="mt-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 p-3 space-y-3 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                          <div className="mt-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 p-3 space-y-3 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
                             {ex && isOpen && (
                               <div className="max-w-sm mx-auto">
                                 <ExerciseDemoPlayer
@@ -933,8 +1100,77 @@ export const PlansScreen: React.FC<PlansScreenProps> = ({
                           </div>
                         </details>
                       );
-                    })}
-                  </div>
+                    };
+
+                    if (!isPushupPlan) {
+                      return (
+                        <div className="divide-y divide-slate-100 dark:divide-slate-800 border-t border-slate-100 dark:border-slate-800">
+                          {selectedCell.session.exercises.map((pe, idx) => renderExRow(pe, idx))}
+                        </div>
+                      );
+                    }
+
+                    const isRecoverySession = selectedCell.session.sessionType === 'recovery';
+                    const isWarmupRow = (pe: PlanDay['exercises'][number]) =>
+                      isPushupWarmupExercise(pe.exerciseId) && pe.sets <= 2 && pe.restSeconds <= 45;
+                    const indexed = selectedCell.session.exercises.map((pe, idx) => ({ pe, idx }));
+                    const warmups = isRecoverySession
+                      ? indexed
+                      : indexed.filter(({ pe }) => isWarmupRow(pe));
+                    const mains = isRecoverySession
+                      ? []
+                      : indexed.filter(({ pe }) => !isWarmupRow(pe));
+
+                    return (
+                      <div className="space-y-3 pt-1">
+                        {isRecoverySession ? (
+                          <div
+                            data-testid="pushup-section-recovery"
+                            className="rounded-xl border border-emerald-200/80 dark:border-emerald-800/60 bg-emerald-50/40 dark:bg-emerald-950/20 px-3 py-1"
+                          >
+                            <div className="flex items-center gap-1.5 py-2 text-[11px] font-bold uppercase tracking-[0.08em] text-[#087F73] dark:text-[#5EEAD4]">
+                              <HeartPulse className="w-3.5 h-3.5" aria-hidden="true" />
+                              <span>Recovery &amp; Mobility ({warmups.length})</span>
+                            </div>
+                            <div className="divide-y divide-emerald-200/60 dark:divide-emerald-800/40">
+                              {warmups.map(({ pe, idx }) => renderExRow(pe, idx))}
+                            </div>
+                          </div>
+                        ) : (
+                          <>
+                            {warmups.length > 0 && (
+                              <div
+                                data-testid="pushup-section-warmup"
+                                className="rounded-xl border border-[#FF795B]/30 bg-[#FFF7F4] dark:bg-[#2A1D1B]/40 px-3 py-1"
+                              >
+                                <div className="flex items-center gap-1.5 py-2 text-[11px] font-bold uppercase tracking-[0.08em] text-[#C84E32] dark:text-[#FFA28C]">
+                                  <Flame className="w-3.5 h-3.5" aria-hidden="true" />
+                                  <span>Warm-up ({warmups.length})</span>
+                                </div>
+                                <div className="divide-y divide-[#FF795B]/20">
+                                  {warmups.map(({ pe, idx }) => renderExRow(pe, idx))}
+                                </div>
+                              </div>
+                            )}
+                            {mains.length > 0 && (
+                              <div
+                                data-testid="pushup-section-main"
+                                className="rounded-xl border border-[#087F73]/30 bg-[#F2FBF9] dark:bg-[#0B2624]/45 px-3 py-1"
+                              >
+                                <div className="flex items-center gap-1.5 py-2 text-[11px] font-bold uppercase tracking-[0.08em] text-[#087F73] dark:text-[#5EEAD4]">
+                                  <Dumbbell className="w-3.5 h-3.5" aria-hidden="true" />
+                                  <span>Main Workout ({mains.length})</span>
+                                </div>
+                                <div className="divide-y divide-[#087F73]/20">
+                                  {mains.map(({ pe, idx }) => renderExRow(pe, idx))}
+                                </div>
+                              </div>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    );
+                  })()}
 
                   {isSelectedLocked ? (
                     <div
@@ -1148,7 +1384,8 @@ export const PlansScreen: React.FC<PlansScreenProps> = ({
             })()}
           </section>
         </div>
-      )}
+        );
+      })()}
     </div>
   );
 };

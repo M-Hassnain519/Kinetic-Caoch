@@ -130,7 +130,7 @@ export const AssessmentModal: React.FC<AssessmentModalProps> = ({
       profile.experience,
     );
 
-    const startDuration: PlanDurationMonths =
+    const rawStartDuration: PlanDurationMonths =
       existingDraft?.durationMonths === 1 ||
       existingDraft?.durationMonths === 2 ||
       existingDraft?.durationMonths === 3
@@ -140,6 +140,7 @@ export const AssessmentModal: React.FC<AssessmentModalProps> = ({
             savedForGoal?.durationMonths === 3
           ? savedForGoal.durationMonths
           : 1;
+    const startDuration: PlanDurationMonths = flow.fixedDurationMonths || rawStartDuration;
 
     const clampedStep =
       existingDraft && Number.isInteger(existingDraft.stepIndex)
@@ -277,7 +278,7 @@ export const AssessmentModal: React.FC<AssessmentModalProps> = ({
     hasSavedRef.current = false;
     clearAssessmentDraft(programKey);
     setAnswers(empty.answers);
-    setDurationMonths(1);
+    setDurationMonths(flow.fixedDurationMonths || 1);
     setDifficulty(empty.difficulty);
     setFieldErrors({});
     setGenError(null);
@@ -310,12 +311,19 @@ export const AssessmentModal: React.FC<AssessmentModalProps> = ({
     for (const f of stepDef.fields) {
       const raw =
         f.type === 'duration'
-          ? durationMonths
+          ? flow.fixedDurationMonths || durationMonths
           : f.type === 'difficulty'
             ? difficulty
             : answers[f.id];
       const err = validateAssessmentField(f, raw);
       if (err) errs[f.id] = err;
+    }
+    if (programKey === 'pushups' && !errs.currentMaxReps && !errs.targetReps) {
+      const cur = Number(answers.currentMaxReps);
+      const tgt = Number(answers.targetReps);
+      if (Number.isFinite(cur) && Number.isFinite(tgt) && tgt < cur) {
+        errs.targetReps = 'Choose a target equal to or higher than your current max.';
+      }
     }
     setFieldErrors(errs);
     return Object.keys(errs).length === 0;
@@ -356,12 +364,19 @@ export const AssessmentModal: React.FC<AssessmentModalProps> = ({
       for (const f of stepDef.fields) {
         const raw =
           f.type === 'duration'
-            ? durationMonths
+            ? flow.fixedDurationMonths || durationMonths
             : f.type === 'difficulty'
               ? difficulty
               : answers[f.id];
         const err = validateAssessmentField(f, raw);
         if (err) errs[f.id] = err;
+      }
+      if (programKey === 'pushups' && !errs.currentMaxReps && !errs.targetReps) {
+        const cur = Number(answers.currentMaxReps);
+        const tgt = Number(answers.targetReps);
+        if (Number.isFinite(cur) && Number.isFinite(tgt) && tgt < cur) {
+          errs.targetReps = 'Choose a target equal to or higher than your current max.';
+        }
       }
       if (Object.keys(errs).length > 0) {
         setStepIndex(i);
@@ -375,17 +390,29 @@ export const AssessmentModal: React.FC<AssessmentModalProps> = ({
     setSaving(true);
     try {
       const nowIso = new Date().toISOString();
+      const effectiveDuration: PlanDurationMonths = flow.fixedDurationMonths || durationMonths;
       const safeAge =
         Number.isInteger(profile.age) && profile.age >= 13 && profile.age <= 100
           ? profile.age
           : 25;
 
+      // For Push-ups, derive training intensity automatically from actual starting ability & profile (no extra question)
+      const effectiveDifficulty: ProgramDifficulty =
+        programKey === 'pushups'
+          ? (() => {
+              const cur = Number(answers.currentMaxReps || 0);
+              if (cur <= 5) return 'beginner';
+              if (cur >= 20) return 'challenging';
+              return 'normal';
+            })()
+          : difficulty;
+
       const assessmentPayload = buildAssessmentAnswersPayload(
         flow,
         answers,
-        durationMonths,
+        effectiveDuration,
         safeAge,
-        difficulty,
+        effectiveDifficulty,
       );
 
       const rawExp = String(answers.experience ?? '').trim();
@@ -412,8 +439,8 @@ export const AssessmentModal: React.FC<AssessmentModalProps> = ({
 
       const plan = await requestAIPlan({
         goalId: flow.goalId,
-        durationMonths,
-        difficulty,
+        durationMonths: effectiveDuration,
+        difficulty: effectiveDifficulty,
         startDate: todayIsoDate(),
         profile: {
           ...profile,
@@ -430,7 +457,7 @@ export const AssessmentModal: React.FC<AssessmentModalProps> = ({
       const record: AssessmentRecord = {
         id: `assess-${programKey}-${Date.now()}`,
         goalId: flow.goalId,
-        durationMonths,
+        durationMonths: effectiveDuration,
         answers: assessmentPayload,
         createdAt: nowIso,
       };
@@ -610,13 +637,17 @@ export const AssessmentModal: React.FC<AssessmentModalProps> = ({
                 <div className="px-4 py-2.5 flex items-baseline justify-between gap-3 text-xs sm:text-sm">
                   <span className="text-[var(--kc-ink-muted)]">Duration</span>
                   <span className="font-medium text-[var(--kc-ink)] tabular-nums">
-                    {durationMonths} {durationMonths === 1 ? 'Month' : 'Months'}
+                    {programKey === 'pushups'
+                      ? '30 Days / 4 Weeks'
+                      : `${durationMonths} ${durationMonths === 1 ? 'Month' : 'Months'}`}
                   </span>
                 </div>
-                <div className="px-4 py-2.5 flex items-baseline justify-between gap-3 text-xs sm:text-sm">
-                  <span className="text-[var(--kc-ink-muted)]">Intensity</span>
-                  <span className="font-medium text-[var(--kc-ink)] capitalize">{difficulty}</span>
-                </div>
+                {programKey !== 'pushups' && (
+                  <div className="px-4 py-2.5 flex items-baseline justify-between gap-3 text-xs sm:text-sm">
+                    <span className="text-[var(--kc-ink-muted)]">Intensity</span>
+                    <span className="font-medium text-[var(--kc-ink)] capitalize">{difficulty}</span>
+                  </div>
+                )}
                 {flow.summaryFields.map((sf) => {
                   const formatted = formatSummaryValue(sf.id, sf.suffix);
                   if (!formatted) return null;
@@ -662,6 +693,28 @@ export const AssessmentModal: React.FC<AssessmentModalProps> = ({
                 <p className="border-l-2 border-[var(--kc-accent-stroke)] pl-3 py-0.5 text-xs text-[var(--kc-ink-muted)] leading-relaxed">
                   {flow.disclaimer}
                 </p>
+              )}
+
+              {programKey === 'pushups' && (
+                <div className="rounded-2xl bg-gradient-to-br from-[#101B3D] to-[#087F73] text-white p-4 space-y-1.5 shadow-sm">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold uppercase tracking-[0.12em] text-[#FFB39F]">
+                      30 Days / 4 Weeks
+                    </span>
+                    <span className="text-xs font-semibold text-white/90 tabular-nums">
+                      Single programme
+                    </span>
+                  </div>
+                  <p className="text-xs text-white/85 leading-relaxed">
+                    Profile used automatically: {profile.age} yrs
+                    {typeof profile.heightCm === 'number' ? ` · ${profile.heightCm} cm` : ''}
+                    {typeof profile.weightKg === 'number' ? ` · ${profile.weightKg} kg` : ''}
+                    {profile.gender && profile.gender !== 'prefer_not_to_say'
+                      ? ` · ${profile.gender.replace(/_/g, ' ')}`
+                      : ''}
+                    . No repeat questions.
+                  </p>
+                </div>
               )}
 
               <div className="space-y-1">
@@ -721,41 +774,80 @@ export const AssessmentModal: React.FC<AssessmentModalProps> = ({
                         </p>
                       )}
 
-                      {/* Numeric baseline input with optional compact visual reference */}
+                      {/* Numeric baseline input with optional visual preset cards & reference */}
                       {field.type === 'number' && (
-                        <div className="flex items-center gap-3">
-                          {field.visualRef && (
-                            <div className="w-24 sm:w-28 shrink-0 rounded-xl border border-[var(--kc-border)] overflow-hidden">
-                              <AssessmentVisual visualKey={field.visualRef} />
+                        <div className="space-y-2.5">
+                          {field.presets && field.presets.length > 0 && (
+                            <div
+                              className="grid grid-cols-3 gap-2"
+                              role="group"
+                              aria-label={`${field.label} quick choices`}
+                            >
+                              {field.presets.map((preset) => {
+                                const isPicked = String(currentVal ?? '').trim() === preset.value;
+                                return (
+                                  <button
+                                    key={preset.value}
+                                    type="button"
+                                    aria-pressed={isPicked}
+                                    onClick={() => setFieldValue(field.id, preset.value)}
+                                    className={`min-h-[58px] px-2.5 py-2 rounded-xl border text-left transition-all ${
+                                      isPicked
+                                        ? 'bg-gradient-to-br from-[#101B3D] to-[#087F73] border-[#087F73] text-white shadow-sm'
+                                        : 'bg-[var(--kc-surface)] border-[var(--kc-border)] text-[var(--kc-ink)] hover:border-[#087F73]/50'
+                                    }`}
+                                  >
+                                    <span className="block font-display text-base font-extrabold tabular-nums leading-tight">
+                                      {preset.label}
+                                    </span>
+                                    {preset.sub && (
+                                      <span
+                                        className={`block mt-0.5 text-[10px] leading-tight truncate ${
+                                          isPicked ? 'text-white/80' : 'text-[var(--kc-ink-muted)]'
+                                        }`}
+                                      >
+                                        {preset.sub}
+                                      </span>
+                                    )}
+                                  </button>
+                                );
+                              })}
                             </div>
                           )}
-                          <div className="relative flex-1 max-w-[200px]">
-                            <input
-                              id={inputId}
-                              type="text"
-                              inputMode="numeric"
-                              pattern="[0-9]*"
-                              autoComplete="off"
-                              aria-invalid={Boolean(err)}
-                              aria-describedby={err ? errId : undefined}
-                              placeholder={field.placeholder || 'Enter number'}
-                              value={String(currentVal ?? '')}
-                              onChange={(e) => setFieldValue(field.id, e.target.value)}
-                              onBlur={() => validateSingleField(field)}
-                              className={`w-full min-h-[48px] pl-3.5 ${
-                                field.unit ? 'pr-14' : 'pr-3.5'
-                              } rounded-xl bg-[var(--kc-bg)] border text-base font-medium tabular-nums text-[var(--kc-ink)] placeholder:text-[var(--kc-ink-muted)]/60 transition-colors ${
-                                err ? 'border-red-500' : 'border-[var(--kc-border)] focus:border-[var(--kc-accent-stroke)]'
-                              }`}
-                            />
-                            {field.unit && (
-                              <span
-                                aria-hidden="true"
-                                className="absolute right-3.5 top-1/2 -translate-y-1/2 text-xs font-medium text-[var(--kc-ink-muted)]"
-                              >
-                                {field.unit}
-                              </span>
+                          <div className="flex items-center gap-3">
+                            {field.visualRef && (
+                              <div className="w-24 sm:w-28 shrink-0 rounded-xl border border-[var(--kc-border)] overflow-hidden">
+                                <AssessmentVisual visualKey={field.visualRef} />
+                              </div>
                             )}
+                            <div className="relative flex-1 max-w-[200px]">
+                              <input
+                                id={inputId}
+                                type="text"
+                                inputMode="numeric"
+                                pattern="[0-9]*"
+                                autoComplete="off"
+                                aria-invalid={Boolean(err)}
+                                aria-describedby={err ? errId : undefined}
+                                placeholder={field.placeholder || 'Enter number'}
+                                value={String(currentVal ?? '')}
+                                onChange={(e) => setFieldValue(field.id, e.target.value)}
+                                onBlur={() => validateSingleField(field)}
+                                className={`w-full min-h-[48px] pl-3.5 ${
+                                  field.unit ? 'pr-14' : 'pr-3.5'
+                                } rounded-xl bg-[var(--kc-bg)] border text-base font-medium tabular-nums text-[var(--kc-ink)] placeholder:text-[var(--kc-ink-muted)]/60 transition-colors ${
+                                  err ? 'border-red-500' : 'border-[var(--kc-border)] focus:border-[var(--kc-accent-stroke)]'
+                                }`}
+                              />
+                              {field.unit && (
+                                <span
+                                  aria-hidden="true"
+                                  className="absolute right-3.5 top-1/2 -translate-y-1/2 text-xs font-medium text-[var(--kc-ink-muted)]"
+                                >
+                                  {field.unit}
+                                </span>
+                              )}
+                            </div>
                           </div>
                         </div>
                       )}
@@ -1101,69 +1193,104 @@ export const AssessmentModal: React.FC<AssessmentModalProps> = ({
 
               <div className="space-y-1">
                 <h3 className="font-display text-xl font-bold text-[var(--kc-ink)]">
-                  Review your answers
+                  {programKey === 'pushups' ? 'Ready to build your 30-day plan' : 'Review your answers'}
                 </h3>
                 <p className="text-sm text-[var(--kc-ink-muted)] leading-relaxed">
-                  Tap any row to adjust before creating your {durationMonths}-month {flow.shortTitle}{' '}
-                  programme.
+                  {programKey === 'pushups'
+                    ? 'Tap any row to edit before creating your 30 Days / 4 Weeks Push-ups programme.'
+                    : `Tap any row to adjust before creating your ${durationMonths}-month ${flow.shortTitle} programme.`}
                 </p>
               </div>
 
-              <div className="space-y-2">
-                <p className="text-sm font-semibold text-[var(--kc-ink)]">Training intensity</p>
+              {programKey === 'pushups' && (
                 <div
-                  className="grid grid-cols-3 gap-2"
-                  role="radiogroup"
-                  aria-label="Training intensity"
+                  data-testid="pushup-fixed-duration-banner"
+                  className="rounded-2xl bg-gradient-to-br from-[#101B3D] to-[#087F73] text-white p-4 space-y-1.5 shadow-sm"
                 >
-                  {DIFFICULTY_OPTIONS.map((opt) => {
-                    const selected = difficulty === opt.value;
-                    return (
-                      <button
-                        key={opt.value}
-                        type="button"
-                        role="radio"
-                        aria-checked={selected}
-                        onClick={() => {
-                          hasSavedRef.current = false;
-                          setDifficulty(opt.value);
-                        }}
-                        className={`min-h-[64px] px-2.5 py-2.5 rounded-xl border text-left transition-all ${
-                          selected
-                            ? 'bg-[var(--kc-accent-soft)] border-[var(--kc-accent-stroke)] text-[var(--kc-accent-text)]'
-                            : 'bg-[var(--kc-surface)] border-[var(--kc-border)] text-[var(--kc-ink)] hover:border-[var(--kc-border-strong)]'
-                        }`}
-                      >
-                        <span className="block font-display text-xs sm:text-sm font-bold">
-                          {opt.label}
-                        </span>
-                        <span className="block mt-0.5 text-[10px] sm:text-[11px] text-[var(--kc-ink-muted)] leading-tight">
-                          {opt.sub}
-                        </span>
-                      </button>
-                    );
-                  })}
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold uppercase tracking-[0.12em] text-[#FFB39F]">
+                      Fixed Programme
+                    </span>
+                    <span className="text-xs font-bold tabular-nums">30 Days / 4 Weeks</span>
+                  </div>
+                  <p className="text-xs text-white/85 leading-relaxed">
+                    Using your profile automatically: {profile.age} yrs
+                    {typeof profile.heightCm === 'number' ? ` · ${profile.heightCm} cm` : ''}
+                    {typeof profile.weightKg === 'number' ? ` · ${profile.weightKg} kg` : ''}
+                    {profile.gender && profile.gender !== 'prefer_not_to_say'
+                      ? ` · ${profile.gender.replace(/_/g, ' ')}`
+                      : ''}
+                    .
+                  </p>
                 </div>
-              </div>
+              )}
+
+              {programKey !== 'pushups' && (
+                <div className="space-y-2">
+                  <p className="text-sm font-semibold text-[var(--kc-ink)]">Training intensity</p>
+                  <div
+                    className="grid grid-cols-3 gap-2"
+                    role="radiogroup"
+                    aria-label="Training intensity"
+                  >
+                    {DIFFICULTY_OPTIONS.map((opt) => {
+                      const selected = difficulty === opt.value;
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          role="radio"
+                          aria-checked={selected}
+                          onClick={() => {
+                            hasSavedRef.current = false;
+                            setDifficulty(opt.value);
+                          }}
+                          className={`min-h-[64px] px-2.5 py-2.5 rounded-xl border text-left transition-all ${
+                            selected
+                              ? 'bg-[var(--kc-accent-soft)] border-[var(--kc-accent-stroke)] text-[var(--kc-accent-text)]'
+                              : 'bg-[var(--kc-surface)] border-[var(--kc-border)] text-[var(--kc-ink)] hover:border-[var(--kc-border-strong)]'
+                          }`}
+                        >
+                          <span className="block font-display text-xs sm:text-sm font-bold">
+                            {opt.label}
+                          </span>
+                          <span className="block mt-0.5 text-[10px] sm:text-[11px] text-[var(--kc-ink-muted)] leading-tight">
+                            {opt.sub}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
               <div className="border-t border-b border-[var(--kc-border)] divide-y divide-[var(--kc-border)]">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const idx = findStepIndexForField('durationMonths');
-                    if (idx >= 0) {
-                      setStepIndex(idx);
-                      scrollToTop();
-                    }
-                  }}
-                  className="w-full py-3.5 flex items-baseline justify-between gap-3 text-left text-xs sm:text-sm hover:bg-[var(--kc-surface-muted)]/60 -mx-1 px-1 rounded-lg transition-colors"
-                >
-                  <span className="text-[var(--kc-ink-muted)] shrink-0">Programme duration</span>
-                  <span className="font-semibold text-[var(--kc-ink)] tabular-nums">
-                    {durationMonths} {durationMonths === 1 ? 'Month' : 'Months'} (
-                    {getTargetDaysForDuration(durationMonths)} days)
-                  </span>
-                </button>
+                {programKey === 'pushups' ? (
+                  <div className="w-full py-3.5 flex items-baseline justify-between gap-3 text-left text-xs sm:text-sm">
+                    <span className="text-[var(--kc-ink-muted)] shrink-0">Programme duration</span>
+                    <span className="font-semibold text-[var(--kc-ink)] tabular-nums">
+                      30 Days / 4 Weeks
+                    </span>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const idx = findStepIndexForField('durationMonths');
+                      if (idx >= 0) {
+                        setStepIndex(idx);
+                        scrollToTop();
+                      }
+                    }}
+                    className="w-full py-3.5 flex items-baseline justify-between gap-3 text-left text-xs sm:text-sm hover:bg-[var(--kc-surface-muted)]/60 -mx-1 px-1 rounded-lg transition-colors"
+                  >
+                    <span className="text-[var(--kc-ink-muted)] shrink-0">Programme duration</span>
+                    <span className="font-semibold text-[var(--kc-ink)] tabular-nums">
+                      {durationMonths} {durationMonths === 1 ? 'Month' : 'Months'} (
+                      {getTargetDaysForDuration(durationMonths)} days)
+                    </span>
+                  </button>
+                )}
 
                 {flow.summaryFields.map((sf) => {
                   const formatted = formatSummaryValue(sf.id, sf.suffix);

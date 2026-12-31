@@ -94,14 +94,141 @@ export const FULL_BODY_EXERCISE_IDS: readonly string[] = [
   'thoracic-open-book',
 ] as const;
 
+export const PUSHUP_APPROVED_WARMUP_IDS: readonly string[] = [
+  'wrist-circles-stretch',
+  'arm-circles',
+  'arm-crossovers',
+  'scapular-pushup',
+  'incline-pushup',
+  'knee-pushup',
+] as const;
+
+export const PUSHUP_APPROVED_MAIN_IDS: readonly string[] = [
+  'strict-pushup',
+  'diamond-pushup',
+  'decline-pushup',
+  'pause-pushup',
+  'pike-pushup',
+] as const;
+
+export const PUSHUP_APPROVED_EXERCISE_IDS: readonly string[] = [
+  ...PUSHUP_APPROVED_WARMUP_IDS,
+  ...PUSHUP_APPROVED_MAIN_IDS,
+] as const;
+
+const PUSHUP_WARMUP_ID_SET = new Set<string>(PUSHUP_APPROVED_WARMUP_IDS);
+const PUSHUP_MAIN_ID_SET = new Set<string>(PUSHUP_APPROVED_MAIN_IDS);
+
+export function isPushupWarmupExercise(exerciseId: string): boolean {
+  return PUSHUP_WARMUP_ID_SET.has(exerciseId);
+}
+
+export function isPushupMainExercise(exerciseId: string): boolean {
+  return PUSHUP_MAIN_ID_SET.has(exerciseId);
+}
+
 export const EXERCISE_LIBRARY: ExerciseItem[] = [
   // =========================================================
-  // PUSH-UPS (11 variations — all progressions & substitutions)
+  // PUSH-UPS WARM-UP (Approved Push-up warm-up movements)
+  // =========================================================
+  {
+    id: 'wrist-circles-stretch',
+    name: 'Wrist Circles & Stretches',
+    goalIds: ['pushups'],
+    primaryMuscles: ['Wrists', 'Forearms', 'Hands'],
+    difficulty: 'beginner',
+    equipment: 'none',
+    equipmentLabel: 'Bodyweight',
+    category: 'mobility',
+    movementPattern: 'mobility_flow',
+    recommendedRestSeconds: 20,
+    prescriptionMode: 'time',
+    visualKey: 'img_mobility',
+    instructions: [
+      'Hold both arms comfortably in front of your chest with loose fists or open palms.',
+      'Draw slow, smooth circles with both wrists for half the time, then reverse direction.',
+      'Finish by gently extending one palm forward and lightly stretching your fingers back.',
+    ],
+    techniqueCues: [
+      'Move slowly through your comfortable range without forcing stiffness.',
+      'Shake your hands out softly before placing them on the floor.',
+    ],
+    commonMistakes: [
+      'Spinning the wrists rapidly without control.',
+      'Pulling fingers back sharply into discomfort.',
+    ],
+    safetyNotes: 'Keep circles gentle and pain-free, especially on early morning sessions.',
+    defaultRepsLabel: '30 sec',
+    isTimeBased: true,
+  },
+  {
+    id: 'arm-circles',
+    name: 'Arm Circles',
+    goalIds: ['pushups'],
+    primaryMuscles: ['Shoulders', 'Upper back', 'Chest'],
+    difficulty: 'beginner',
+    equipment: 'none',
+    equipmentLabel: 'Bodyweight',
+    category: 'mobility',
+    movementPattern: 'shoulder_control',
+    recommendedRestSeconds: 20,
+    prescriptionMode: 'time',
+    visualKey: 'img_mobility',
+    instructions: [
+      'Stand tall with feet hip-width apart and arms lifted out to your sides at shoulder height.',
+      'Draw steady small-to-medium circles forward for 15 seconds.',
+      'Reverse smoothly and draw controlled circles backward for 15 seconds.',
+    ],
+    techniqueCues: [
+      'Keep your neck relaxed and shoulders down away from your ears.',
+      'Brace your core gently so your ribs do not flare.',
+    ],
+    commonMistakes: [
+      'Shrugging the shoulders up toward the ears.',
+      'Swinging wildly instead of controlling the circle.',
+    ],
+    safetyNotes: 'Keep circle size smaller if you feel any pinching in the front of your shoulder.',
+    defaultRepsLabel: '30 sec',
+    isTimeBased: true,
+  },
+  {
+    id: 'arm-crossovers',
+    name: 'Arm Crossovers / Chest Openers',
+    goalIds: ['pushups'],
+    primaryMuscles: ['Chest', 'Front shoulders', 'Upper back'],
+    difficulty: 'beginner',
+    equipment: 'none',
+    equipmentLabel: 'Bodyweight',
+    category: 'mobility',
+    movementPattern: 'mobility_flow',
+    recommendedRestSeconds: 20,
+    prescriptionMode: 'time',
+    visualKey: 'img_mobility',
+    instructions: [
+      'Stand tall and open both arms wide at chest height with palms facing forward.',
+      'Sweep both arms smoothly across your chest in a light hug, alternating which arm is on top.',
+      'Open back wide to gently stretch the chest and squeeze your shoulder blades together.',
+    ],
+    techniqueCues: [
+      'Breathe in as you open wide, breathe out as your arms cross.',
+      'Keep movements smooth and rhythmic rather than bouncing back.',
+    ],
+    commonMistakes: [
+      'Throwing the arms backward with an arched lower back.',
+      'Dropping elbows low instead of keeping them near chest level.',
+    ],
+    safetyNotes: 'Move only into a comfortable stretch across your chest and shoulders.',
+    defaultRepsLabel: '30 sec',
+    isTimeBased: true,
+  },
+
+  // =========================================================
+  // PUSH-UPS (Shared IDs kept intact for other goals & legacy plans)
   // =========================================================
   {
     id: 'wall-pushup',
     name: 'Wall Push-up',
-    goalIds: ['pushups', 'lower_body'],
+    goalIds: ['lower_body'],
     primaryMuscles: ['Chest', 'Shoulders', 'Triceps'],
     difficulty: 'beginner',
     equipment: 'wall',
@@ -161,7 +288,7 @@ export const EXERCISE_LIBRARY: ExerciseItem[] = [
       'Using a light chair that can slide or tip.',
     ],
     safetyNotes: 'Check that the surface is solid and cannot slip before starting your set.',
-    defaultRepsLabel: '8–15 reps',
+    defaultRepsLabel: '8–10 easy reps',
   },
   {
     id: 'knee-pushup',
@@ -193,12 +320,12 @@ export const EXERCISE_LIBRARY: ExerciseItem[] = [
       'Dropping your head down before your chest lowers.',
     ],
     safetyNotes: 'Pad your knees if needed and stop if you feel sharp wrist or shoulder pain.',
-    defaultRepsLabel: '8–12 reps',
+    defaultRepsLabel: '8–10 easy reps',
   },
   {
     id: 'eccentric-pushup',
     name: 'Slow Lower Push-up',
-    goalIds: ['pushups'],
+    goalIds: [],
     primaryMuscles: ['Chest', 'Triceps', 'Shoulders', 'Core'],
     difficulty: 'beginner',
     equipment: 'none',
@@ -255,11 +382,11 @@ export const EXERCISE_LIBRARY: ExerciseItem[] = [
       'Letting your lower back dip instead of moving your upper back.',
     ],
     safetyNotes: 'Keep every rep slow and smooth with no bouncing. Works well from knees or against a wall.',
-    defaultRepsLabel: '10–15 reps',
+    defaultRepsLabel: '8–10 reps',
   },
   {
     id: 'strict-pushup',
-    name: 'Strict Bodyweight Push-up',
+    name: 'Standard Push-up',
     goalIds: ['pushups', 'lower_body'],
     primaryMuscles: ['Chest', 'Front shoulders', 'Triceps', 'Core'],
     difficulty: 'intermediate',
@@ -295,7 +422,7 @@ export const EXERCISE_LIBRARY: ExerciseItem[] = [
   {
     id: 'wide-pushup',
     name: 'Wide-Hand Push-up',
-    goalIds: ['pushups', 'lower_body'],
+    goalIds: ['lower_body'],
     primaryMuscles: ['Chest', 'Front shoulders', 'Core'],
     difficulty: 'intermediate',
     equipment: 'none',
@@ -326,7 +453,7 @@ export const EXERCISE_LIBRARY: ExerciseItem[] = [
   },
   {
     id: 'pause-pushup',
-    name: 'Paused Push-up',
+    name: 'Tempo / Pause Push-up',
     goalIds: ['pushups', 'lower_body'],
     primaryMuscles: ['Chest', 'Triceps', 'Shoulders', 'Core'],
     difficulty: 'intermediate',
@@ -358,7 +485,7 @@ export const EXERCISE_LIBRARY: ExerciseItem[] = [
   },
   {
     id: 'diamond-pushup',
-    name: 'Close-Grip Push-up',
+    name: 'Diamond / Close-Grip Push-up',
     goalIds: ['pushups'],
     primaryMuscles: ['Triceps', 'Inner chest', 'Front shoulders'],
     difficulty: 'advanced',
@@ -421,7 +548,7 @@ export const EXERCISE_LIBRARY: ExerciseItem[] = [
   },
   {
     id: 'decline-pushup',
-    name: 'Feet-Elevated Push-up',
+    name: 'Decline Push-up',
     goalIds: ['pushups'],
     primaryMuscles: ['Upper chest', 'Shoulders', 'Triceps', 'Core'],
     difficulty: 'advanced',
@@ -1607,6 +1734,10 @@ export function resolveAvailableExercisesForPlan(params: {
   } else if (isFunctionalSupportGoal(params.goalId, params.programKey)) {
     // Each functional-support goal uses its own standardized 6-exercise foundation (zero specialty gear required)
     return getFunctionalSupportExercises(params.goalId, params.programKey);
+  } else if (params.goalId === 'pushups') {
+    basePool = PUSHUP_APPROVED_EXERCISE_IDS.map((id) => getExerciseById(id)).filter(
+      (ex): ex is ExerciseItem => Boolean(ex),
+    );
   } else {
     basePool = getExercisesForGoal(params.goalId);
   }

@@ -70,7 +70,48 @@ const SOURCE_META = {
  * Preserves the 7 original futureModel3dId stubs and assigns stable IDs for the other 37.
  */
 export const EXERCISE_3D_REGISTRY: Record<string, Exercise3DSpec> = {
-  // ── 1. PUSH-UPS (11) ─────────────────────────────────────────
+  // ── 1. PUSH-UPS WARM-UP (3 new standing upper-body drills) ───
+  'wrist-circles-stretch': {
+    exerciseId: 'wrist-circles-stretch',
+    model3dId: 'kinetic_wrist_circles_v1',
+    cameraPreset: 'threeQuarter',
+    availableCameras: ['threeQuarter', 'front', 'side'],
+    focusTarget: [0.0, 1.3, 0.08],
+    cameraDistance: 2.35,
+    props: ['none'],
+    cycleSeconds: 4.0,
+    cue: 'Elbows soft in front · smooth wrist circles both directions',
+    highlightGroup: 'elbow_forearm',
+    ...SOURCE_META,
+  },
+  'arm-circles': {
+    exerciseId: 'arm-circles',
+    model3dId: 'kinetic_arm_circles_v1',
+    cameraPreset: 'front',
+    availableCameras: ['front', 'threeQuarter', 'side'],
+    focusTarget: [0.0, 1.24, 0.0],
+    cameraDistance: 2.6,
+    props: ['none'],
+    cycleSeconds: 3.6,
+    cue: 'Tall posture · arms wide · smooth forward and back circles',
+    highlightGroup: 'scapula',
+    ...SOURCE_META,
+  },
+  'arm-crossovers': {
+    exerciseId: 'arm-crossovers',
+    model3dId: 'kinetic_arm_crossovers_v1',
+    cameraPreset: 'front',
+    availableCameras: ['front', 'threeQuarter', 'overhead'],
+    focusTarget: [0.0, 1.24, 0.06],
+    cameraDistance: 2.5,
+    props: ['none'],
+    cycleSeconds: 3.2,
+    cue: 'Open chest wide · sweep arms across · alternate top arm',
+    highlightGroup: 'chest_arms',
+    ...SOURCE_META,
+  },
+
+  // ── 1b. PUSH-UPS (11 preserved) ──────────────────────────────
   'wall-pushup': {
     exerciseId: 'wall-pushup',
     model3dId: 'kinetic_pushup_wall_v1',
