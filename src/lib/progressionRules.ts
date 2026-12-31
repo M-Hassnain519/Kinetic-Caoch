@@ -172,6 +172,10 @@ export function computePlanProgression(
   for (const entry of orderedDays) {
     if (entry.day.completed) {
       completedCount += 1;
+    } else if (entry.day.isWeeklyTest && entry.day.testSkipped) {
+      // Explicitly continued after missed Sunday test: never counted as completed or fabricated,
+      // but stops blocking the newly generated next week.
+      continue;
     } else if (!nextRequiredDay) {
       nextRequiredDay = entry;
     }
@@ -196,6 +200,25 @@ export function computePlanProgression(
         isUnlocked: true,
         isNextRequired: false,
         isMissed: false,
+        hasDraft,
+        lockReason: null,
+      };
+      dayStateByKey[entry.key] = state;
+      dayStateByDayId[entry.dayId] = state;
+      continue;
+    }
+
+    if (entry.day.isWeeklyTest && entry.day.testSkipped) {
+      const state: PlanDayState = {
+        key: entry.key,
+        weekNumber: entry.weekNumber,
+        dayId: entry.dayId,
+        programDay: entry.programDay,
+        dateIso: entry.dateIso,
+        status: 'missed',
+        isUnlocked: true,
+        isNextRequired: false,
+        isMissed: true,
         hasDraft,
         lockReason: null,
       };

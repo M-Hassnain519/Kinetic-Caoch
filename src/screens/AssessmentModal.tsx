@@ -1214,7 +1214,7 @@ export const AssessmentModal: React.FC<AssessmentModalProps> = ({
                     <span className="text-xs font-bold tabular-nums">30 Days / 4 Weeks</span>
                   </div>
                   <p className="text-xs text-white/85 leading-relaxed">
-                    Using your profile automatically: {profile.age} yrs
+                    Week 1 generates first (4 workouts, Tue &amp; Fri rest, Sunday max test). Weeks 2–4 adapt weekly using your real performance and test results. Profile used automatically: {profile.age} yrs
                     {typeof profile.heightCm === 'number' ? ` · ${profile.heightCm} cm` : ''}
                     {typeof profile.weightKg === 'number' ? ` · ${profile.weightKg} kg` : ''}
                     {profile.gender && profile.gender !== 'prefer_not_to_say'

@@ -1321,6 +1321,504 @@ Strict quality rules:
   throw lastErr || new Error(`Failed to generate valid Month ${monthIndex}.`);
 }
 
+const PUSHUP_WEEKLY_EVENT_OFFSETS = [1, 3, 4, 6, 7] as const;
+
+const PUSHUP_STRICT_WARMUP_IDS = new Set([
+  'wrist-circles-stretch',
+  'arm-circles',
+  'arm-crossovers',
+  'scapular-pushup',
+]);
+
+const PUSHUP_WEEK_SCHEMA = {
+  type: 'object',
+  properties: {
+    planTitle: { type: 'string' },
+    summary: { type: 'string' },
+    focus: { type: 'string' },
+    progressionFocus: { type: 'string' },
+    recoveryGuidance: { type: 'string' },
+    adaptationSummary: { type: 'string' },
+    objectives: { type: 'array', items: { type: 'string' } },
+    recoveryConsiderations: { type: 'array', items: { type: 'string' } },
+    progressionCriteria: { type: 'array', items: { type: 'string' } },
+    safetyCaveat: { type: 'string' },
+    days: {
+      type: 'array',
+      description: 'EXACTLY 4 normal workout sessions (Mon, Wed, Thu, Sat). Sunday test warm-up + single max set are returned in sundayTest.',
+      items: {
+        type: 'object',
+        properties: {
+          title: { type: 'string' },
+          sessionType: { type: 'string', enum: ['strength', 'skill'] },
+          estimatedMinutes: { type: 'number' },
+          coachingNote: { type: 'string' },
+          warmupExercises: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                exerciseId: { type: 'string' },
+                sets: { type: 'number' },
+                reps: { type: 'string' },
+                restSeconds: { type: 'number' },
+                tempoNote: { type: 'string' },
+              },
+              required: ['exerciseId', 'sets', 'reps', 'restSeconds', 'tempoNote'],
+            },
+          },
+          mainExercises: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                exerciseId: { type: 'string' },
+                sets: { type: 'number' },
+                reps: { type: 'string' },
+                restSeconds: { type: 'number' },
+                tempoNote: { type: 'string' },
+              },
+              required: ['exerciseId', 'sets', 'reps', 'restSeconds', 'tempoNote'],
+            },
+          },
+        },
+        required: ['title', 'sessionType', 'estimatedMinutes', 'coachingNote', 'warmupExercises', 'mainExercises'],
+      },
+    },
+    sundayTestWarmup: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          exerciseId: { type: 'string' },
+          sets: { type: 'number' },
+          reps: { type: 'string' },
+          restSeconds: { type: 'number' },
+          tempoNote: { type: 'string' },
+        },
+        required: ['exerciseId', 'sets', 'reps', 'restSeconds', 'tempoNote'],
+      },
+    },
+    sundayTestNote: { type: 'string' },
+  },
+  required: [
+    'focus',
+    'progressionFocus',
+    'recoveryGuidance',
+    'adaptationSummary',
+    'days',
+    'sundayTestWarmup',
+    'sundayTestNote',
+  ],
+} as const;
+
+const GeneratePushupWeekRequestSchema = z.object({
+  weekNumber: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4)]),
+  startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  initialMaxReps: z.number().int().min(0).max(200),
+  previousMaxReps: z.number().int().min(0).max(200),
+  latestTestMaxReps: z.number().int().min(0).max(200).nullable().optional(),
+  testSkipped: z.boolean().optional(),
+  targetReps: z.number().int().min(1).max(300),
+  minutesPerDay: z.number().int().min(10).max(120),
+  difficulty: DifficultySchema.optional(),
+  profile: z.object({
+    age: z.number().int().min(13).max(100),
+    experience: z.enum(['beginner', 'intermediate', 'advanced']),
+    equipment: z.array(z.string().max(40)).max(12),
+    weightKg: z.number().min(20).max(350).optional(),
+    heightCm: z.number().min(80).max(260).optional(),
+    gender: z.enum(['female', 'male', 'non_binary', 'prefer_not_to_say']).optional(),
+  }),
+  previousWeekSummary: z
+    .object({
+      completedWorkouts: z.number().int().min(0).max(7),
+      plannedWorkouts: z.number().int().min(1).max(7),
+      skippedExercises: z.number().int().min(0).max(40),
+      prescribedSetsTotal: z.number().int().min(0).max(200).optional(),
+      completedSetsTotal: z.number().int().min(0).max(200).optional(),
+      avgRpe: z.number().min(1).max(10).optional(),
+      painReported: z.boolean(),
+      fatigueReported: z.boolean().optional(),
+      recoveryNotes: z.array(z.string().max(120)).max(6).optional(),
+      exerciseBestReps: z
+        .array(
+          z.object({
+            exerciseId: z.string().max(80),
+            name: z.string().max(120),
+            bestReps: z.number().min(0).max(300),
+            targetReps: z.string().max(60),
+          }),
+        )
+        .max(12)
+        .optional(),
+      repDeltaVsPrevious: z.number().nullable().optional(),
+    })
+    .optional(),
+  availableExercises: z
+    .array(
+      z.object({
+        id: z.string().max(80),
+        name: z.string().max(120),
+        equipment: z.string().max(80),
+        requiredEquipment: z.array(z.string().max(40)).max(6).optional(),
+        difficulty: z.enum(['beginner', 'intermediate', 'advanced']),
+        category: z.string().max(40).optional(),
+        movementPattern: z.string().max(40).optional(),
+        prescriptionMode: z.enum(['reps', 'time', 'distance']).optional(),
+        recommendedRestSeconds: z.number().int().min(15).max(240).optional(),
+      }),
+    )
+    .min(1)
+    .max(20),
+});
+
+interface RawPushupWeek {
+  planTitle?: string;
+  summary?: string;
+  focus?: string;
+  progressionFocus?: string;
+  recoveryGuidance?: string;
+  adaptationSummary?: string;
+  objectives?: string[];
+  recoveryConsiderations?: string[];
+  progressionCriteria?: string[];
+  safetyCaveat?: string;
+  days?: {
+    title?: string;
+    sessionType?: string;
+    estimatedMinutes?: number;
+    coachingNote?: string;
+    warmupExercises?: RawPlanExercise[];
+    mainExercises?: RawPlanExercise[];
+  }[];
+  sundayTestWarmup?: RawPlanExercise[];
+  sundayTestNote?: string;
+}
+
+interface RawPlanExercise {
+  exerciseId?: string;
+  sets?: number;
+  reps?: string;
+  restSeconds?: number;
+  tempoNote?: string;
+}
+
+async function generatePushupWeekWithAI(params: {
+  ai: GoogleGenAI;
+  weekNumber: 1 | 2 | 3 | 4;
+  startDate: string;
+  initialMaxReps: number;
+  previousMaxReps: number;
+  latestTestMaxReps: number | null;
+  testSkipped: boolean;
+  targetReps: number;
+  minutesPerDay: number;
+  difficulty: 'beginner' | 'normal' | 'challenging';
+  profile: {
+    age: number;
+    experience: 'beginner' | 'intermediate' | 'advanced';
+    equipment: string[];
+    weightKg?: number;
+    heightCm?: number;
+    gender?: 'female' | 'male' | 'non_binary' | 'prefer_not_to_say';
+  };
+  previousWeekSummary?: z.infer<typeof GeneratePushupWeekRequestSchema>['previousWeekSummary'];
+  availableExercises: AllowedExerciseInput[];
+}) {
+  const {
+    ai,
+    weekNumber,
+    startDate,
+    initialMaxReps,
+    previousMaxReps,
+    latestTestMaxReps,
+    testSkipped,
+    targetReps,
+    minutesPerDay,
+    difficulty,
+    profile,
+    previousWeekSummary,
+    availableExercises,
+  } = params;
+
+  const effectiveMax =
+    typeof latestTestMaxReps === 'number' && Number.isFinite(latestTestMaxReps)
+      ? latestTestMaxReps
+      : previousMaxReps;
+
+  const warmupPool = availableExercises.filter((e) => PUSHUP_APPROVED_WARMUP_IDS.has(e.id));
+  const mainPool = availableExercises.filter(
+    (e) =>
+      e.id !== 'scapular-pushup' && // scapular-pushup is STRICTLY warm-up only!
+      (PUSHUP_APPROVED_MAIN_IDS.has(e.id) ||
+        (effectiveMax <= 5 && (e.id === 'knee-pushup' || e.id === 'incline-pushup'))),
+  );
+  const warmupAllowedIds = new Set(warmupPool.map((e) => e.id));
+  const mainAllowedIds = new Set(mainPool.map((e) => e.id));
+  const isBeginner = effectiveMax <= 5;
+  const needsDeload = Boolean(
+    previousWeekSummary &&
+      (previousWeekSummary.painReported ||
+        (typeof previousWeekSummary.avgRpe === 'number' && previousWeekSummary.avgRpe >= 8.5) ||
+        previousWeekSummary.completedWorkouts <
+          Math.ceil(previousWeekSummary.plannedWorkouts * 0.5) ||
+        (typeof previousWeekSummary.repDeltaVsPrevious === 'number' &&
+          previousWeekSummary.repDeltaVsPrevious < 0)),
+  );
+
+  const optionalStats = [
+    profile.weightKg ? `Weight: ${profile.weightKg} kg` : null,
+    profile.heightCm ? `Height: ${profile.heightCm} cm` : null,
+    profile.gender && profile.gender !== 'prefer_not_to_say' ? `Gender: ${profile.gender}` : null,
+  ]
+    .filter(Boolean)
+    .join('\n- ');
+
+  const prevBlock =
+    weekNumber === 1
+      ? 'This is Week 1 (initial baseline week — generate ONLY Week 1, never Weeks 2–4).'
+      : `Previous Week (Week ${weekNumber - 1}) REAL data:
+- Baseline entering Week ${weekNumber - 1}: ${previousMaxReps} strict reps
+- Sunday max test result: ${
+          testSkipped || latestTestMaxReps === null
+            ? 'MISSED / SKIPPED — NO RESULT RECORDED. NEVER fabricate a test number; continue conservatively from previousMaxReps.'
+            : `${latestTestMaxReps} strict reps (delta vs prior baseline: ${latestTestMaxReps - previousMaxReps >= 0 ? '+' : ''}${latestTestMaxReps - previousMaxReps} reps)`
+        }
+- Completed normal workouts: ${previousWeekSummary?.completedWorkouts ?? 'unknown'} / ${previousWeekSummary?.plannedWorkouts ?? 4}
+- Skipped exercises: ${previousWeekSummary?.skippedExercises ?? 0}
+- Sets completed / prescribed: ${previousWeekSummary?.completedSetsTotal ?? 'n/a'} / ${previousWeekSummary?.prescribedSetsTotal ?? 'n/a'}
+- Average RPE (1–10): ${previousWeekSummary?.avgRpe ?? 'n/a'}
+- Pain/discomfort reported: ${previousWeekSummary?.painReported ? 'YES — dial back intensity and prioritize comfort!' : 'No'}
+- Fatigue/soreness reported: ${previousWeekSummary?.fatigueReported ? 'Yes' : 'No'}
+- Recovery notes: ${previousWeekSummary?.recoveryNotes?.join('; ') || 'None'}
+- Exercise rep history: ${
+          previousWeekSummary?.exerciseBestReps?.length
+            ? previousWeekSummary.exerciseBestReps
+                .map((e) => `${e.name} best ${e.bestReps} reps (target ${e.targetReps})`)
+                .join(', ')
+            : 'None logged'
+        }`;
+
+  const prompt = `You are a real personal Push-up coach designing ONLY WEEK ${weekNumber} of a 4-week (30-day) adaptive Push-ups programme.
+
+CRITICAL ARCHITECTURAL RULES:
+1. Return EXACTLY 4 normal workouts in "days" (Monday, Wednesday, Thursday, Saturday). Tuesday and Friday are REAL REST DAYS — do NOT add disguised recovery sessions. Do NOT include Sunday inside "days" (Sunday warm-up goes in "sundayTestWarmup").
+2. Keep the user's ORIGINAL target (${targetReps} consecutive strict push-ups) intact! NEVER lower, replace, or claim the target is already achieved unless latestTestMaxReps >= ${targetReps}.
+3. ${needsDeload ? 'DELOAD / RECOVERY ADJUSTMENT REQUIRED this week: reduce working sets by ~20–30%, keep reps strictly submaximal, add +15s rest between sets, and explain clearly in adaptationSummary.' : 'Vary intensity & volume across the 4 workouts (Mon: Technique & Control, Wed: Volume Build, Thu: Tempo & Pause Strength, Sat: Variation & Endurance or Form Consolidation). Never prescribe daily max-effort failure!'}
+4. STRICT EXERCISE RESTRICTIONS:
+   - "warmupExercises" and "sundayTestWarmup": ONLY use IDs from: ${JSON.stringify(warmupPool.map((e) => ({ id: e.id, name: e.name, mode: e.prescriptionMode || 'reps' })))}. Pick 2–3 warm-ups on normal days (3–4 light warm-ups on Sunday test).
+   - "mainExercises": ONLY use IDs from: ${JSON.stringify(mainPool.map((e) => ({ id: e.id, name: e.name, difficulty: e.difficulty, mode: e.prescriptionMode || 'reps' })))}.
+   - NEVER put "scapular-pushup" inside "mainExercises" — it is STRICTLY a warm-up!
+   - NEVER invent unapproved exercise IDs (NO wall-pushup, NO wide-pushup, NO eccentric-pushup, NO unrelated exercises).
+   - ${isBeginner ? 'BEGINNER ABILITY GATE (effectiveMax <= 5): STRICTLY NO diamond-pushup, NO pike-pushup, NO decline-pushup. Combine submaximal strict-pushup sets (e.g., 1–3 clean reps, 75–105s rest) with knee-pushup or incline-pushup (if available) for volume (6–10 reps). Do NOT prescribe tiny 2x3 knee push-ups if the user can already do 3 strict reps!' : 'INTERMEDIATE/STRONG PERSONALISATION (effectiveMax >= 6): Scale working strict-pushup reps to ~55–68% of effectiveMax (NEVER tiny beginner reps!), plus varied approved main drills (pause-pushup, diamond-pushup, pike-pushup, decline-pushup if available) with structured 50–90s rest.'}
+   - Do NOT repeat the same exercise in both warmupExercises and mainExercises on the same day.
+5. Profile & recovery context (use age, body size, ability, equipment — NEVER BMI alone!):
+   - Age: ${profile.age}
+   - Experience: ${profile.experience}
+   - Difficulty: ${difficulty}
+   - Equipment: ${profile.equipment.length > 0 ? profile.equipment.join(', ') : 'bodyweight only'}
+   - Daily training time: ~${minutesPerDay} min${optionalStats ? `\n   - ${optionalStats}` : ''}
+   - Initial assessment max: ${initialMaxReps} strict reps
+   - Effective baseline entering Week ${weekNumber}: ${effectiveMax} strict reps
+   - Original user target: ${targetReps} consecutive strict push-ups
+6. ${prevBlock}
+7. Sunday test (returned in "sundayTestWarmup" + "sundayTestNote"): light warm-up ONLY before the single max strict push-up test set (the app adds the single strict-pushup max test set automatically — do NOT add extra max sets!).
+8. Exact prescriptions ONLY: exact sets, exact rep ranges or durations (e.g., "30 sec", "10–12 reps"), exact restSeconds, crisp tempoNote. Zero vague filler.`;
+
+  let lastErr: Error | null = null;
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const attemptInput =
+      attempt === 1
+        ? prompt
+        : `${prompt}\n\nRETRY CORRECTION (fix this exact error): ${lastErr?.message || 'Return exactly 4 normal workouts in days, valid approved warmup/main IDs only, never put scapular-pushup in mainExercises, and valid sundayTestWarmup.'}`;
+
+    try {
+      const interaction = await ai.interactions.create({
+        model: AI_MODEL,
+        system_instruction: SYSTEM_COACH_INSTRUCTION,
+        input: attemptInput,
+        generation_config: { thinking_level: 'minimal' },
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: PUSHUP_WEEK_SCHEMA,
+        },
+      });
+      const rawText = interaction.output_text?.trim();
+      if (!rawText) throw new Error(`Empty response for Push-up Week ${weekNumber}.`);
+      const parsedRaw = JSON.parse(rawText) as RawPushupWeek;
+
+      if (!Array.isArray(parsedRaw.days) || parsedRaw.days.length !== 4) {
+        throw new Error(`Push-up Week ${weekNumber} must contain exactly 4 normal workouts (got ${Array.isArray(parsedRaw.days) ? parsedRaw.days.length : 0}).`);
+      }
+
+      const startDay = (weekNumber - 1) * 7 + 1;
+      const workoutOffsets = [1, 3, 4, 6]; // Mon, Wed, Thu, Sat (Tue & Fri = REAL REST)
+
+      const normalizeExList = (
+        list: RawPlanExercise[] | undefined,
+        allowedSet: Set<string>,
+        isWarmup: boolean,
+        maxItems: number,
+        label: string,
+      ) => {
+        const items = Array.isArray(list) ? list : [];
+        const seen = new Set<string>();
+        const out: { exerciseId: string; sets: number; reps: string; restSeconds: number; tempoNote: string }[] = [];
+        for (const item of items) {
+          const id = String(item.exerciseId || '');
+          if (!allowedSet.has(id)) {
+            throw new Error(`${label} referenced disallowed exercise "${id}".`);
+          }
+          if (!isWarmup && PUSHUP_STRICT_WARMUP_IDS.has(id)) {
+            throw new Error(`${label} placed warm-up drill "${id}" inside mainExercises.`);
+          }
+          if (seen.has(id)) continue;
+          seen.add(id);
+          out.push({
+            exerciseId: id,
+            sets: Math.min(isWarmup ? 2 : needsDeload ? 3 : 5, Math.max(1, Math.round(Number(item.sets) || (isWarmup ? 1 : 3)))),
+            reps: String(item.reps || (isWarmup ? '30 sec' : '8–10 reps')).trim().slice(0, 60),
+            restSeconds: Math.min(240, Math.max(isWarmup ? 15 : 45, Math.round(Number(item.restSeconds) || (isWarmup ? 20 : 75)))),
+            tempoNote: String(item.tempoNote || (isWarmup ? 'Smooth warm-up pace' : 'Controlled strict tempo')).trim().slice(0, 160),
+          });
+          if (out.length >= maxItems) break;
+        }
+        return out;
+      };
+
+      const maxWarm = minutesPerDay <= 15 ? 2 : 3;
+      const maxMain = minutesPerDay <= 15 ? 2 : 3;
+      const workoutDays = parsedRaw.days.map((d, di) => {
+        const warmups = normalizeExList(d.warmupExercises, warmupAllowedIds, true, maxWarm, `Week ${weekNumber} Day ${di + 1} warm-up`);
+        const mains = normalizeExList(d.mainExercises, mainAllowedIds, false, maxMain, `Week ${weekNumber} Day ${di + 1} main`);
+        if (warmups.length === 0) {
+          throw new Error(`Week ${weekNumber} Day ${di + 1} had no warm-up exercises.`);
+        }
+        if (mains.length === 0) {
+          throw new Error(`Week ${weekNumber} Day ${di + 1} had no main exercises.`);
+        }
+        // Prevent duplicate exercise across warm-up & main (keep in main if repeated)
+        const mainIdSet = new Set(mains.map((m) => m.exerciseId));
+        const filteredWarmups = warmups.filter((w) => !mainIdSet.has(w.exerciseId));
+        const programDay = startDay + workoutOffsets[di] - 1;
+        return {
+          id: `w${weekNumber}-d${di + 1}-pushups`,
+          dayNumber: di + 1,
+          programDay,
+          weekDay: workoutOffsets[di],
+          scheduledDate: addDaysIso(startDate, programDay - 1),
+          title: String(d.title || `Week ${weekNumber} Workout ${di + 1}`).trim().slice(0, 120),
+          sessionType: (d.sessionType === 'skill' ? 'skill' : 'strength') as 'strength' | 'skill',
+          estimatedMinutes: Math.min(60, Math.max(10, Math.round(Number(d.estimatedMinutes) || minutesPerDay))),
+          coachingNote: String(d.coachingNote || 'Keep every rep controlled and pain-free.').trim().slice(0, 360),
+          exercises: [...filteredWarmups, ...mains],
+        };
+      });
+
+      const testWarmups = normalizeExList(
+        parsedRaw.sundayTestWarmup,
+        warmupAllowedIds,
+        true,
+        4,
+        `Week ${weekNumber} Sunday Test warm-up`,
+      );
+      if (testWarmups.length === 0) {
+        throw new Error(`Week ${weekNumber} Sunday Test had no warm-up exercises.`);
+      }
+      const testProgramDay = startDay + 6; // Sunday = offset 7
+      const sundayTestDay = {
+        id: `w${weekNumber}-d5-pushups-test`,
+        dayNumber: 5,
+        programDay: testProgramDay,
+        weekDay: 7,
+        scheduledDate: addDaysIso(startDate, testProgramDay - 1),
+        title: `Week ${weekNumber} Sunday Max Push-up Test`,
+        sessionType: 'skill' as const,
+        estimatedMinutes: Math.max(10, Math.min(20, minutesPerDay)),
+        coachingNote: String(
+          parsedRaw.sundayTestNote ||
+            `Warm up thoroughly, take a short countdown, then perform ONE strict maximum set (previous baseline: ${effectiveMax} reps · target: ${targetReps} reps).`,
+        )
+          .trim()
+          .slice(0, 360),
+        exercises: [
+          ...testWarmups,
+          {
+            exerciseId: 'strict-pushup',
+            sets: 1,
+            reps: '1 max strict set (stop on form break)',
+            restSeconds: 120,
+            tempoNote: 'Only technically correct chest-to-floor reps count. Stop before form breaks or pain.',
+          },
+        ],
+        isWeeklyTest: true,
+        testTargetReps: targetReps,
+        previousMaxReps: effectiveMax,
+      };
+
+      const week = {
+        weekNumber,
+        focus: String(parsedRaw.focus || `Week ${weekNumber} Focus`).trim().slice(0, 120),
+        progressionFocus: String(parsedRaw.progressionFocus || `4 workouts + 2 real rest days leading into Sunday's test.`).trim().slice(0, 220),
+        recoveryGuidance: String(parsedRaw.recoveryGuidance || 'Tuesday and Friday are real rest days between demanding sessions.').trim().slice(0, 220),
+        adaptivePushup: {
+          version: 2 as const,
+          initialMaxReps,
+          targetReps,
+          minutesPerDay,
+          previousMaxReps: effectiveMax,
+          testStatus: 'pending' as const,
+          generatedAt: new Date().toISOString(),
+          generatedBy: 'ai' as const,
+          adaptationSummary: String(
+            parsedRaw.adaptationSummary ||
+              `Week ${weekNumber} personalized from your ${effectiveMax}-rep baseline toward ${targetReps} reps.`,
+          )
+            .trim()
+            .slice(0, 360),
+          ...(previousWeekSummary
+            ? {
+                weeklyAnalysis: {
+                  completedWorkouts: previousWeekSummary.completedWorkouts,
+                  plannedWorkouts: previousWeekSummary.plannedWorkouts,
+                  skippedExercises: previousWeekSummary.skippedExercises,
+                  ...(previousWeekSummary.avgRpe !== undefined ? { avgRpe: previousWeekSummary.avgRpe } : {}),
+                  painReported: previousWeekSummary.painReported,
+                  ...(previousWeekSummary.fatigueReported !== undefined ? { fatigueReported: previousWeekSummary.fatigueReported } : {}),
+                  ...(previousWeekSummary.repDeltaVsPrevious !== undefined ? { repDeltaVsPrevious: previousWeekSummary.repDeltaVsPrevious } : {}),
+                },
+              }
+            : {}),
+          equipment: profile.equipment,
+          experience: profile.experience,
+          profileSnapshot: {
+            age: profile.age,
+            ...(profile.heightCm !== undefined ? { heightCm: profile.heightCm } : {}),
+            ...(profile.weightKg !== undefined ? { weightKg: profile.weightKg } : {}),
+            ...(profile.gender !== undefined ? { gender: profile.gender } : {}),
+          },
+        },
+        days: [...workoutDays, sundayTestDay],
+      };
+
+      return { week, meta: parsedRaw };
+    } catch (err) {
+      lastErr = err instanceof Error ? err : new Error(String(err));
+      if (/PERMISSION_DENIED|API_KEY_INVALID|403|401|RESOURCE_EXHAUSTED|429/i.test(lastErr.message)) {
+        throw lastErr;
+      }
+      if (attempt < 2) {
+        await new Promise((r) => setTimeout(r, 400));
+      }
+    }
+  }
+  throw lastErr || new Error(`Failed to generate valid Push-up Week ${weekNumber}.`);
+}
+
+
 const app = express();
 app.disable('x-powered-by');
 app.set('trust proxy', 1);
@@ -1411,7 +1909,92 @@ app.post('/api/ai/generate-plan', aiRateLimit, async (req, res) => {
   const validExerciseIds = new Set(filteredExercises.map((e) => e.id));
 
   try {
-    // STRICT SEQUENTIAL MULTI-MONTH GENERATION (Month 1 -> Month 2 -> Month 3)
+    // WEEKLY ADAPTIVE PUSH-UPS: Initial assessment generates ONLY Week 1!
+    if (isPushupGoal) {
+      const initialMax = Math.max(0, Math.round(Number(assessment.currentMaxReps ?? 0)));
+      const rawTarget = Number(assessment.targetReps ?? 0);
+      const targetReps =
+        Number.isFinite(rawTarget) && rawTarget >= 1
+          ? Math.max(initialMax, Math.round(rawTarget))
+          : Math.max(initialMax + 8, 10);
+
+      const { week: week1, meta } = await generatePushupWeekWithAI({
+        ai,
+        weekNumber: 1,
+        startDate,
+        initialMaxReps: initialMax,
+        previousMaxReps: initialMax,
+        latestTestMaxReps: null,
+        testSkipped: false,
+        targetReps,
+        minutesPerDay,
+        difficulty,
+        profile: { ...profile, equipment: selectedEquipment },
+        availableExercises: filteredExercises,
+      });
+
+      const plan = {
+        planTitle: String(meta.planTitle || `30-Day Push-ups — ${initialMax} → ${targetReps} Reps`).trim().slice(0, 150),
+        summary: String(
+          meta.summary ||
+            `Adaptive 30-day Push-ups plan starting from ${initialMax} strict reps toward your ${targetReps}-rep target (~${minutesPerDay} min/day). Only Week 1 is generated now — Weeks 2, 3, and 4 adapt after each Sunday max test.`,
+        )
+          .trim()
+          .slice(0, 1100),
+        objectives: (meta.objectives?.length
+          ? meta.objectives
+          : [
+              'Complete 4 structured workout days + 2 real rest days each week.',
+              'Perform one honest Sunday maximum strict push-up test every 7th day.',
+              `Adapt Weeks 2–4 after each Sunday test toward ${targetReps} strict reps.`,
+            ]
+        )
+          .slice(0, 6)
+          .map((s) => String(s).slice(0, 220)),
+        recoveryConsiderations: (meta.recoveryConsiderations?.length
+          ? meta.recoveryConsiderations
+          : [
+              'Tuesday and Friday are real rest days — no disguised recovery workouts.',
+              'Never force painful or broken-form reps during workouts or Sunday tests.',
+            ]
+        )
+          .slice(0, 6)
+          .map((s) => String(s).slice(0, 220)),
+        progressionCriteria: (meta.progressionCriteria?.length
+          ? meta.progressionCriteria
+          : [
+              'Complete Sunday’s max test to unlock and personalize the next 7-day cycle.',
+              'Your original target is preserved accurately across all 4 weeks.',
+            ]
+        )
+          .slice(0, 6)
+          .map((s) => String(s).slice(0, 220)),
+        safetyCaveat: String(
+          meta.safetyCaveat ||
+            'Stop immediately if you feel sharp wrist, elbow, or shoulder pain. Only strict, controlled repetitions count.',
+        )
+          .trim()
+          .slice(0, 700),
+        checkpoints: [
+          { week: 1, label: 'Week 1 Sunday Test (Day 7)', guidance: 'Warm up, complete one strict max set, and unlock adaptive Week 2.' },
+          { week: 2, label: 'Week 2 Sunday Test (Day 14)', guidance: 'Log honest strict reps to unlock adaptive Week 3.' },
+          { week: 3, label: 'Week 3 Sunday Test (Day 21)', guidance: 'Log honest strict reps to unlock adaptive Week 4.' },
+          { week: 4, label: 'Week 4 Final Test (Day 28)', guidance: 'Compare initial, weekly, and final achieved strict reps against your original target.' },
+        ],
+        startDate,
+        durationMonths: 1 as const,
+        totalDays: 30 as const,
+        daysPerWeek: 5,
+        difficulty,
+        weeks: [week1],
+      };
+
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ plan, source: 'ai' });
+      return;
+    }
+
+    // STRICT SEQUENTIAL MULTI-MONTH GENERATION (Month 1 -> Month 2 -> Month 3) for the other 5 goals
     const blocks: NormalizedMonthBlock[] = [];
     let priorMonthSummary: string | undefined;
     let priorMonthSignature: string | undefined;
@@ -1665,7 +2248,8 @@ Follow these scenario rules strictly:
         if (
           parsed.data.goalId === 'pushups' &&
           !/full\s*body/i.test(parsed.data.planTitle) &&
-          !PUSHUP_APPROVED_EXERCISE_IDS.has(change.exerciseId)
+          (!PUSHUP_APPROVED_EXERCISE_IDS.has(change.exerciseId) ||
+            PUSHUP_STRICT_WARMUP_IDS.has(change.exerciseId))
         ) {
           return false;
         }
@@ -1763,6 +2347,95 @@ Follow these scenario rules strictly:
     res.status(502).json({
       error:
         'Unable to compute AI adaptation right now. You can apply local safety coaching rules instead.',
+      code: 'AI_ERROR',
+    });
+  }
+});
+
+// Weekly Adaptive Push-ups endpoint: generates ONLY Week 2, 3, or 4 (or Week 1 retry)
+app.post('/api/ai/generate-pushup-week', async (req, res) => {
+  const ai = getGeminiClient();
+  if (!ai) {
+    res.status(503).json({
+      error: 'Weekly AI generation is temporarily unavailable. You can generate this week locally instead.',
+      code: 'AI_UNAVAILABLE',
+    });
+    return;
+  }
+
+  const parsed = GeneratePushupWeekRequestSchema.safeParse(req.body);
+  if (!parsed.success) {
+    const details = parsed.error.issues.map((i) => i.message);
+    res.status(400).json({
+      error: details[0] || 'Please review your weekly Push-up parameters.',
+      details,
+      code: 'VALIDATION_ERROR',
+    });
+    return;
+  }
+
+  const {
+    weekNumber,
+    startDate,
+    initialMaxReps,
+    previousMaxReps,
+    latestTestMaxReps,
+    testSkipped,
+    targetReps,
+    minutesPerDay,
+    profile,
+    previousWeekSummary,
+    availableExercises,
+  } = parsed.data;
+
+  const effectiveMax =
+    typeof latestTestMaxReps === 'number' && Number.isFinite(latestTestMaxReps)
+      ? latestTestMaxReps
+      : previousMaxReps;
+
+  const difficulty: 'beginner' | 'normal' | 'challenging' =
+    parsed.data.difficulty ||
+    (effectiveMax <= 5 ? 'beginner' : effectiveMax >= 20 ? 'challenging' : 'normal');
+
+  const filteredExercises = filterExercisesForServer({
+    availableExercises,
+    selectedEquipment: profile.equipment,
+    goalId: 'pushups',
+    programKey: 'pushups',
+    currentMaxReps: effectiveMax,
+  });
+
+  if (filteredExercises.length === 0) {
+    res.status(400).json({
+      error: 'No approved Push-up exercises match your equipment.',
+      code: 'NO_COMPATIBLE_EXERCISES',
+    });
+    return;
+  }
+
+  try {
+    const { week } = await generatePushupWeekWithAI({
+      ai,
+      weekNumber,
+      startDate,
+      initialMaxReps,
+      previousMaxReps,
+      latestTestMaxReps: latestTestMaxReps ?? null,
+      testSkipped: Boolean(testSkipped),
+      targetReps,
+      minutesPerDay,
+      difficulty,
+      profile,
+      previousWeekSummary,
+      availableExercises: filteredExercises,
+    });
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ week, source: 'ai' });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : 'Unexpected weekly coaching API error';
+    console.error('Error in /api/ai/generate-pushup-week:', message);
+    res.status(502).json({
+      error: 'Could not generate next week with AI right now. You can retry or generate locally.',
       code: 'AI_ERROR',
     });
   }

@@ -13,16 +13,20 @@ import {
   Flame,
   HeartPulse,
   Loader2,
+  Minus,
   Pause,
   Play,
   Plus,
   RotateCcw,
+  Sparkles,
+  Target,
+  Trophy,
   Volume2,
   VolumeX,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { getExerciseById, isPushupWarmupExercise } from '../data/exercises';
-import { requestAIAdaptation } from '../lib/api';
+import { getExerciseById } from '../data/exercises';
+import { requestAIAdaptation, requestPushupWeekAI } from '../lib/api';
 import { sanitizeDocId } from '../lib/syncEngine';
 import {
   canLaunchPlanDay,
@@ -30,7 +34,15 @@ import {
   isWorkoutLogFullCompletion,
   resolveRecordSyncStatus,
 } from '../lib/progressionRules';
-import { buildLocalAdaptation } from '../utils/planGenerator';
+import {
+  getPushupFinalSummary,
+  getPushupInitialMax,
+  getPushupOriginalTarget,
+  isPushupWarmupDisplayItem,
+  PUSHUP_TOTAL_WEEKS,
+  summarizePreviousWeekForAI,
+} from '../lib/pushupWeekly';
+import { buildLocalAdaptation, buildPushupWeekLocal } from '../utils/planGenerator';
 import { ExerciseDemoPlayer } from '../components/ExerciseDemoPlayer';
 import {
   computeWorkoutBestByMetric,
@@ -171,18 +183,43 @@ export const WorkoutScreen: React.FC<WorkoutScreenProps> = ({
     syncStatus,
     pendingSyncWorkoutIds,
     profile,
+    plans,
     workouts,
     assessments,
     setActiveDraft,
     logWorkoutAndAdapt,
+    updatePlan,
     acceptPendingAdaptation,
     declinePendingAdaptation,
   } = useApp();
   const { settings: appSettings, updateSettings: updateAppSettings } = useAppSettings();
+  const isSundayPushupTest = Boolean(day.isWeeklyTest);
+  const livePlan = plans.find((p) => p.id === plan.id) || plan;
+  const previousTestBaseline =
+    typeof day.previousMaxReps === 'number'
+      ? day.previousMaxReps
+      : getPushupInitialMax(livePlan);
+  const originalPushupTarget = getPushupOriginalTarget(livePlan);
+  const initialPushupMax = getPushupInitialMax(livePlan);
+
   const [adaptationDecision, setAdaptationDecision] = useState<'pending' | 'accepted' | 'declined'>('pending');
   const [decisionBusy, setDecisionBusy] = useState(false);
   const [savedLogId, setSavedLogId] = useState<string | null>(null);
   const [savedWasFullCompletion, setSavedWasFullCompletion] = useState<boolean>(true);
+  const [testMaxInput, setTestMaxInput] = useState<number>(() =>
+    typeof day.recordedTestMaxReps === 'number'
+      ? day.recordedTestMaxReps
+      : Math.max(1, previousTestBaseline),
+  );
+  const [testCountdown, setTestCountdown] = useState<number>(0);
+  const [testFormConfirmed, setTestFormConfirmed] = useState<boolean>(false);
+  const [savedTestMaxReps, setSavedTestMaxReps] = useState<number | null>(null);
+  const [genNextWeekBusy, setGenNextWeekBusy] = useState<boolean>(false);
+  const [genNextWeekError, setGenNextWeekError] = useState<string | null>(null);
+  const [generatedNextWeekInfo, setGeneratedNextWeekInfo] = useState<{
+    weekNumber: number;
+    source: 'ai' | 'local_engine';
+  } | null>(null);
   const [prepRemaining, setPrepRemaining] = useState<number>(0);
   const [setWorkTimerSec, setSetWorkTimerSec] = useState<number>(30);
   const [setWorkRemaining, setSetWorkRemaining] = useState<number>(0);
@@ -334,6 +371,18 @@ export const WorkoutScreen: React.FC<WorkoutScreenProps> = ({
   useEffect(() => {
     setSoundEnabled(appSettings.soundEnabled);
   }, [appSettings.soundEnabled]);
+
+  useEffect(() => {
+    if (testCountdown <= 0) return;
+    playPrepTick(testCountdown === 1, soundEnabledRef.current);
+    if (testCountdown === 1) {
+      speakCoachingCue('Go! Strict form push-ups.', voiceOptsRef.current);
+    }
+    const id = window.setTimeout(() => {
+      setTestCountdown((prev) => Math.max(0, prev - 1));
+    }, 1000);
+    return () => window.clearTimeout(id);
+  }, [testCountdown]);
   const [setErrors, setSetErrors] = useState<Record<string, string>>({});
   const [showMoreGuidance, setShowMoreGuidance] = useState(false);
   const [finishGuard, setFinishGuard] = useState<FinishGuardState>(null);
@@ -1084,9 +1133,30 @@ export const WorkoutScreen: React.FC<WorkoutScreenProps> = ({
         createdAt: nowIso,
       };
 
+      const testExerciseIdx = exercises.length - 1;
+      const recordedTestReps =
+        isSundayPushupTest &&
+        testExerciseIdx >= 0 &&
+        exercises[testExerciseIdx]?.sets[0]?.completed
+          ? Math.max(0, Math.min(200, Math.round(testMaxInput)))
+          : undefined;
+
       const fullCompletion = isWorkoutLogFullCompletion(log);
       completedRef.current = true;
-      await logWorkoutAndAdapt(log, plan.id, weekNumber, day.id, adaptation, nextScheduledDay);
+      await logWorkoutAndAdapt(
+        log,
+        plan.id,
+        weekNumber,
+        day.id,
+        adaptation,
+        nextScheduledDay,
+        typeof recordedTestReps === 'number'
+          ? { recordedTestMaxReps: recordedTestReps }
+          : undefined,
+      );
+      if (typeof recordedTestReps === 'number') {
+        setSavedTestMaxReps(recordedTestReps);
+      }
       setSavedLogId(log.id);
       setSavedWasFullCompletion(fullCompletion);
       setAdaptationDecision('pending');
@@ -1417,6 +1487,197 @@ export const WorkoutScreen: React.FC<WorkoutScreenProps> = ({
           )}
         </section>
 
+        {/* Sunday Max Test Result Comparison & Next Week Generation */}
+        {isSundayPushupTest && savedTestMaxReps !== null && (() => {
+          const deltaVsPrev = savedTestMaxReps - previousTestBaseline;
+          const deltaVsInitial = savedTestMaxReps - initialPushupMax;
+          const nextWeekNum = weekNumber + 1;
+          const hasNextWeek = livePlan.weeks.some((w) => w.weekNumber === nextWeekNum);
+          const isFinalWeek = weekNumber >= PUSHUP_TOTAL_WEEKS;
+          const finalSummary = isFinalWeek ? getPushupFinalSummary(livePlan) : null;
+
+          const handleGenerateNextWeek = async () => {
+            if (genNextWeekBusy || isFinalWeek || hasNextWeek) return;
+            setGenNextWeekBusy(true);
+            setGenNextWeekError(null);
+            try {
+              const targetWeekNum = nextWeekNum as 2 | 3 | 4;
+              const prevSummary = summarizePreviousWeekForAI(
+                livePlan,
+                workouts,
+                weekNumber,
+                savedTestMaxReps,
+                previousTestBaseline,
+              );
+              const w1Meta = livePlan.weeks.find((w) => w.weekNumber === 1)?.adaptivePushup;
+              const minutesPerDay = w1Meta?.minutesPerDay || 20;
+              let nextWeek;
+              let genSource: 'ai' | 'local_engine' = 'local_engine';
+
+              const resolvedStartDate =
+                livePlan.startDate || livePlan.createdAt.slice(0, 10) || new Date().toISOString().slice(0, 10);
+              const buildLocalFallback = () =>
+                buildPushupWeekLocal({
+                  weekNumber: targetWeekNum,
+                  startDate: resolvedStartDate,
+                  initialMaxReps: initialPushupMax,
+                  previousMaxReps: previousTestBaseline,
+                  latestTestMaxReps: savedTestMaxReps,
+                  testSkipped: false,
+                  targetReps: originalPushupTarget,
+                  minutesPerDay,
+                  experience: profile.experience,
+                  equipment: profile.equipment,
+                  age: profile.age,
+                  heightCm: profile.heightCm,
+                  weightKg: profile.weightKg,
+                  gender: profile.gender,
+                  previousWeekAnalysis: prevSummary.analysis,
+                });
+
+              const isOffline = typeof navigator !== 'undefined' && !navigator.onLine;
+              if (!isOffline) {
+                try {
+                  const aiRes = await requestPushupWeekAI({
+                    weekNumber: targetWeekNum,
+                    startDate: resolvedStartDate,
+                    initialMaxReps: initialPushupMax,
+                    previousMaxReps: previousTestBaseline,
+                    latestTestMaxReps: savedTestMaxReps,
+                    testSkipped: false,
+                    targetReps: originalPushupTarget,
+                    minutesPerDay,
+                    profile,
+                    previousWeekSummary: prevSummary,
+                  });
+                  nextWeek = aiRes.week;
+                  genSource = 'ai';
+                } catch {
+                  nextWeek = buildLocalFallback();
+                  genSource = 'local_engine';
+                }
+              } else {
+                nextWeek = buildLocalFallback();
+                genSource = 'local_engine';
+              }
+
+              const mergedWeeks = [...livePlan.weeks.filter((w) => w.weekNumber !== targetWeekNum), nextWeek]
+                .sort((a, b) => a.weekNumber - b.weekNumber);
+              await updatePlan({
+                ...livePlan,
+                weeks: mergedWeeks,
+                status: 'active',
+                updatedAt: new Date().toISOString(),
+              });
+              setGeneratedNextWeekInfo({ weekNumber: targetWeekNum, source: genSource });
+            } catch (err) {
+              setGenNextWeekError(
+                err instanceof Error ? err.message : 'Could not create the next week right now.',
+              );
+            } finally {
+              setGenNextWeekBusy(false);
+            }
+          };
+
+          return (
+            <section
+              data-testid="sunday-test-summary-card"
+              className="rounded-2xl bg-gradient-to-br from-[#101B3D] to-[#087F73] text-white p-5 space-y-4 shadow-md"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <p className="text-[11px] font-bold uppercase tracking-[0.12em] text-[#FFB39F]">
+                    Week {weekNumber} Max Test Saved
+                  </p>
+                  <h2 className="font-display text-2xl font-extrabold tabular-nums mt-0.5">
+                    {savedTestMaxReps} Strict Push-ups
+                  </h2>
+                </div>
+                <Trophy className="w-7 h-7 text-[#FFB39F] shrink-0" aria-hidden="true" />
+              </div>
+
+              <div className="grid grid-cols-3 gap-2 text-center">
+                <div className="rounded-xl bg-white/10 p-2.5">
+                  <p className="text-[10px] uppercase tracking-wider text-white/75">Previous</p>
+                  <p className="font-mono text-lg font-bold tabular-nums">{previousTestBaseline}</p>
+                </div>
+                <div className="rounded-xl bg-white/15 p-2.5">
+                  <p className="text-[10px] uppercase tracking-wider text-white/75">Change</p>
+                  <p className="font-mono text-lg font-bold tabular-nums text-[#7EE8DA]">
+                    {deltaVsPrev > 0 ? `+${deltaVsPrev}` : deltaVsPrev === 0 ? '0' : `${deltaVsPrev}`}
+                  </p>
+                </div>
+                <div className="rounded-xl bg-white/10 p-2.5">
+                  <p className="text-[10px] uppercase tracking-wider text-white/75">Goal Target</p>
+                  <p className="font-mono text-lg font-bold tabular-nums">{originalPushupTarget}</p>
+                </div>
+              </div>
+
+              <p className="text-xs text-white/85 leading-relaxed">
+                Compared with your starting baseline of <strong className="text-white">{initialPushupMax}</strong> reps ({deltaVsInitial >= 0 ? `+${deltaVsInitial}` : `${deltaVsInitial}`} reps). Your original target of <strong className="text-white">{originalPushupTarget} strict push-ups</strong> stays unchanged.
+              </p>
+
+              {isFinalWeek && finalSummary ? (
+                <div className="rounded-xl bg-white/10 border border-white/15 p-3.5 space-y-1.5 text-xs">
+                  <p className="font-bold text-[#FFB39F] uppercase tracking-wider text-[10px]">
+                    30-Day Programme Summary
+                  </p>
+                  <p>
+                    Start: <strong>{finalSummary.initialMaxReps}</strong> · Final achieved:{' '}
+                    <strong>{finalSummary.finalAchievedMaxReps ?? savedTestMaxReps}</strong> · Original target:{' '}
+                    <strong>{finalSummary.originalTargetReps}</strong> · Improvement:{' '}
+                    <strong>
+                      {deltaVsInitial >= 0 ? `+${deltaVsInitial}` : `${deltaVsInitial}`} reps
+                    </strong>
+                  </p>
+                </div>
+              ) : generatedNextWeekInfo ? (
+                <div
+                  data-testid="next-week-generated-banner"
+                  className="rounded-xl bg-white/15 border border-white/20 p-3.5 text-xs space-y-1"
+                >
+                  <p className="font-bold text-white flex items-center gap-1.5">
+                    <Sparkles className="w-4 h-4 text-[#FFB39F]" aria-hidden="true" />
+                    Week {generatedNextWeekInfo.weekNumber} Plan Ready!
+                  </p>
+                  <p className="text-white/85">
+                    Built using your real Week {weekNumber} logs and {savedTestMaxReps}-rep test ({generatedNextWeekInfo.source === 'ai' ? 'AI Coach' : 'Local coaching engine — offline fallback'}).
+                  </p>
+                </div>
+              ) : hasNextWeek ? (
+                <p className="text-xs font-medium text-[#7EE8DA]">
+                  Week {nextWeekNum} is already unlocked in your 30-day calendar.
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {genNextWeekError && (
+                    <p className="text-xs text-[#FFD1C7]">{genNextWeekError}</p>
+                  )}
+                  <button
+                    type="button"
+                    data-testid="generate-next-week-btn"
+                    disabled={genNextWeekBusy}
+                    onClick={handleGenerateNextWeek}
+                    className="w-full min-h-[48px] rounded-xl bg-white text-[#101B3D] text-sm font-bold inline-flex items-center justify-center gap-2 hover:bg-white/95 transition-colors disabled:opacity-60"
+                  >
+                    {genNextWeekBusy ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                        <span>Building Week {nextWeekNum}…</span>
+                      </>
+                    ) : (
+                      <>
+                        <Sparkles className="w-4 h-4 text-[#087F73]" aria-hidden="true" />
+                        <span>Generate Week {nextWeekNum} Plan</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              )}
+            </section>
+          );
+        })()}
+
         <button
           type="button"
           onClick={onComplete}
@@ -1485,7 +1746,46 @@ export const WorkoutScreen: React.FC<WorkoutScreenProps> = ({
           )}
 
           <div className="space-y-4 px-0.5">
-            {isPushupPlan ? (
+            {isSundayPushupTest ? (
+              <div
+                data-testid="sunday-test-ready-card"
+                className="rounded-2xl bg-gradient-to-br from-[#101B3D] via-[#132C4E] to-[#087F73] text-white p-4 sm:p-5 space-y-3 shadow-md"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="space-y-1">
+                    <p className="text-[11px] font-bold uppercase tracking-[0.12em] text-[#FFB39F] tabular-nums">
+                      Day {resolvedProgramDay} · Week {weekNumber} · Sunday Max Test
+                    </p>
+                    <h1 className="font-display text-2xl font-extrabold tracking-tight text-white">
+                      {day.title}
+                    </h1>
+                  </div>
+                  <Trophy className="w-6 h-6 text-[#FFB39F] shrink-0 mt-1" aria-hidden="true" />
+                </div>
+                <div className="grid grid-cols-2 gap-2 text-center">
+                  <div className="rounded-xl bg-white/10 px-3 py-2">
+                    <p className="text-[10px] uppercase tracking-wider text-white/75">
+                      Previous Max
+                    </p>
+                    <p className="font-mono text-xl font-extrabold tabular-nums">
+                      {previousTestBaseline}
+                    </p>
+                  </div>
+                  <div className="rounded-xl bg-white/10 px-3 py-2">
+                    <p className="text-[10px] uppercase tracking-wider text-white/75">
+                      30-Day Target
+                    </p>
+                    <p className="font-mono text-xl font-extrabold tabular-nums flex items-center justify-center gap-1">
+                      <Target className="w-4 h-4 text-[#7EE8DA]" aria-hidden="true" />
+                      {originalPushupTarget}
+                    </p>
+                  </div>
+                </div>
+                <p className="text-xs text-white/85 leading-relaxed">
+                  Complete the short warm-up, then perform <strong>ONE single maximum strict set</strong>. Count only full-range, clean reps — stop immediately if form breaks or pain appears.
+                </p>
+              </div>
+            ) : isPushupPlan ? (
               <div className="rounded-2xl bg-gradient-to-br from-[#101B3D] to-[#087F73] text-white p-4 space-y-1.5 shadow-sm">
                 <p className="text-[11px] font-bold uppercase tracking-[0.12em] text-[#FFB39F] tabular-nums">
                   Day {resolvedProgramDay} / Week {weekNumber} · {exercises.length} exercises · ~{day.estimatedMinutes} min
@@ -1588,21 +1888,18 @@ export const WorkoutScreen: React.FC<WorkoutScreenProps> = ({
             <div className="space-y-2.5">
               {(() => {
                 const indexed = exercises.map((ex, idx) => ({ ex, idx }));
-                const isWarmupEx = (ex: (typeof exercises)[number]) => {
+                const isWarmupEx = (ex: (typeof exercises)[number], idx: number) => {
+                  if (isSundayPushupTest) return idx < exercises.length - 1;
                   const plannedRest =
                     day.exercises.find((pe) => pe.exerciseId === ex.exerciseId)?.restSeconds ?? 30;
-                  return (
-                    isPushupWarmupExercise(ex.exerciseId) &&
-                    ex.targetSets <= 2 &&
-                    plannedRest <= 45
-                  );
+                  return isPushupWarmupDisplayItem(ex.exerciseId, ex.targetSets, plannedRest);
                 };
                 const warmups = isRecoverySession
                   ? indexed
-                  : indexed.filter(({ ex }) => isWarmupEx(ex));
+                  : indexed.filter(({ ex, idx }) => isWarmupEx(ex, idx));
                 const mains = isRecoverySession
                   ? []
-                  : indexed.filter(({ ex }) => !isWarmupEx(ex));
+                  : indexed.filter(({ ex, idx }) => !isWarmupEx(ex, idx));
                 return (
                   <>
                     {isRecoverySession ? (
@@ -1647,8 +1944,12 @@ export const WorkoutScreen: React.FC<WorkoutScreenProps> = ({
                         {mains.length > 0 && (
                           <div className="rounded-xl border border-[#087F73]/30 bg-[#F2FBF9] dark:bg-[#0B2624]/45 px-3 py-2 space-y-1">
                             <p className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-[0.08em] text-[#087F73] dark:text-[#5EEAD4]">
-                              <Dumbbell className="w-3.5 h-3.5" aria-hidden="true" />
-                              Main Workout
+                              {isSundayPushupTest ? (
+                                <Trophy className="w-3.5 h-3.5 text-[#FF795B]" aria-hidden="true" />
+                              ) : (
+                                <Dumbbell className="w-3.5 h-3.5" aria-hidden="true" />
+                              )}
+                              {isSundayPushupTest ? 'Max Strict Test (1 Set Only)' : 'Main Workout'}
                             </p>
                             <ol className="divide-y divide-[#087F73]/15">
                               {mains.map(({ ex, idx }) => {
@@ -1656,7 +1957,9 @@ export const WorkoutScreen: React.FC<WorkoutScreenProps> = ({
                                 return (
                                   <li key={`${ex.exerciseId}-${idx}`} className="py-2 flex items-center justify-between gap-3 text-xs sm:text-sm">
                                     <span className="font-medium text-[var(--kc-ink)] truncate">{idx + 1}. {ex.name}</span>
-                                    <span className="text-[var(--kc-ink-muted)] tabular-nums shrink-0 font-mono text-xs">{ex.targetSets} × {ex.targetReps} · {exRest}s</span>
+                                    <span className="text-[var(--kc-ink-muted)] tabular-nums shrink-0 font-mono text-xs">
+                                      {isSundayPushupTest ? '1 × Max Strict' : `${ex.targetSets} × ${ex.targetReps} · ${exRest}s`}
+                                    </span>
                                   </li>
                                 );
                               })}
@@ -2095,14 +2398,25 @@ export const WorkoutScreen: React.FC<WorkoutScreenProps> = ({
           <div className="space-y-1">
             {plan.goalId === 'pushups' && !/full\s*body/i.test(plan.goalTitle) && (() => {
               const isRec = day.sessionType === 'recovery';
+              const isCurrentWeeklyTestEx =
+                isSundayPushupTest && currentIdx === exercises.length - 1;
               const isWarm =
                 !isRec &&
-                isPushupWarmupExercise(currentLogged.exerciseId) &&
-                (currentPlanEx?.sets ?? 1) <= 2 &&
-                (currentPlanEx?.restSeconds ?? 30) <= 45;
+                !isCurrentWeeklyTestEx &&
+                (isSundayPushupTest ||
+                  isPushupWarmupDisplayItem(
+                    currentLogged.exerciseId,
+                    currentPlanEx?.sets ?? 1,
+                    currentPlanEx?.restSeconds ?? 30,
+                  ));
               return (
                 <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-[0.08em]">
-                  {isRec ? (
+                  {isCurrentWeeklyTestEx ? (
+                    <span className="inline-flex items-center gap-1 text-[#C84E32] dark:text-[#FFA28C]">
+                      <Trophy className="w-3.5 h-3.5" aria-hidden="true" />
+                      Weekly Max Strict Test
+                    </span>
+                  ) : isRec ? (
                     <span className="inline-flex items-center gap-1 text-[#087F73] dark:text-[#5EEAD4]">
                       <HeartPulse className="w-3.5 h-3.5" aria-hidden="true" />
                       Recovery
@@ -2220,99 +2534,224 @@ export const WorkoutScreen: React.FC<WorkoutScreenProps> = ({
             </div>
           )}
 
-          {/* Sets list */}
-          <div className="divide-y divide-[var(--kc-border)] border-t border-[var(--kc-border)]">
-            {currentLogged.sets.map((set, si) => {
-              const isNextSet = si === activeSetIdx && !set.completed;
-              const errKey = getSetErrorKey(currentIdx, si);
-              const errMsg = setErrors[errKey];
+          {/* Sets list (or Single Max Strict Set Counter on Sunday Test Day) */}
+          {isSundayPushupTest && currentIdx === exercises.length - 1 ? (
+            <div
+              data-testid="sunday-max-test-counter"
+              className="rounded-2xl bg-gradient-to-br from-[#101B3D] to-[#087F73] text-white p-4 sm:p-5 space-y-4"
+            >
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="font-semibold text-[#FFB39F]">ONE Max Strict Set Only</span>
+                <span className="text-white/80 tabular-nums">
+                  Prev: <strong className="text-white">{previousTestBaseline}</strong> · Target:{' '}
+                  <strong className="text-white">{originalPushupTarget}</strong>
+                </span>
+              </div>
 
-              return (
-                <div key={set.setNumber} className="py-3 space-y-2">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <p className="text-sm font-semibold text-[var(--kc-ink)] tabular-nums">
-                        Set {set.setNumber}
-                        {isNextSet ? (
-                          <span className="ml-2 text-[11px] font-medium text-[var(--kc-accent-text)]">
-                            Up next
-                          </span>
-                        ) : null}
-                      </p>
-                      <p className="text-xs text-[var(--kc-ink-muted)] tabular-nums">
-                        Target: {set.targetReps}
-                        {currentMetric.metricType === 'time' ? ' hold' : ''}
-                      </p>
-                    </div>
-
-                    <div className="flex items-center gap-2 shrink-0">
-                      <div className="relative">
-                        <input
-                          type="text"
-                          inputMode={inputModeForMetric}
-                          aria-label={`Actual ${unitLabel} for set ${set.setNumber}`}
-                          aria-invalid={Boolean(errMsg)}
-                          value={set.actualReps}
-                          onChange={(e) => updateActualReps(currentIdx, si, e.target.value)}
-                          placeholder={unitLabel}
-                          className={`w-24 sm:w-28 min-h-[44px] pl-2.5 pr-11 rounded-lg bg-[var(--kc-surface-muted)] border text-base sm:text-sm font-mono text-center text-[var(--kc-ink)] tabular-nums ${
-                            errMsg ? 'border-red-500' : 'border-[var(--kc-border-strong)]'
-                          }`}
-                        />
-                        <span
-                          aria-hidden="true"
-                          className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[11px] font-medium text-[var(--kc-ink-muted)]"
-                        >
-                          {unitLabel}
-                        </span>
-                      </div>
-
-                      {!isNextSet && (
-                        <button
-                          type="button"
-                          aria-pressed={set.completed}
-                          onClick={() => validateAndCompleteSet(currentIdx, si)}
-                          aria-label={
-                            set.completed
-                              ? `Mark set ${set.setNumber} incomplete`
-                              : `Complete set ${set.setNumber}`
-                          }
-                          className={`min-h-[44px] min-w-[44px] rounded-xl flex items-center justify-center transition-colors ${
-                            set.completed
-                              ? 'bg-[var(--kc-accent)] text-[var(--kc-accent-on)]'
-                              : 'border border-[var(--kc-border-strong)] text-[var(--kc-ink-muted)] hover:bg-[var(--kc-surface-muted)]'
-                          }`}
-                        >
-                          <Check className="w-5 h-5" aria-hidden="true" />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-
-                  {isNextSet && (
+              {testCountdown > 0 ? (
+                <div className="py-4 text-center space-y-1">
+                  <p className="text-[11px] uppercase tracking-[0.14em] text-[#FFB39F] font-bold">
+                    Get into strict plank
+                  </p>
+                  <p className="font-mono text-6xl font-extrabold tabular-nums">
+                    {testCountdown}
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  <div className="flex items-center justify-center gap-4">
                     <button
                       type="button"
-                      data-testid={`complete-set-${si + 1}`}
-                      onClick={() => validateAndCompleteSet(currentIdx, si)}
-                      className="w-full min-h-[46px] rounded-xl bg-[var(--kc-accent)] hover:bg-[var(--kc-accent-hover)] text-[var(--kc-accent-on)] text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
+                      aria-label="Decrease strict reps"
+                      onClick={() => setTestMaxInput((prev) => Math.max(0, prev - 1))}
+                      className="min-h-[52px] min-w-[52px] rounded-2xl bg-white/15 hover:bg-white/25 inline-flex items-center justify-center transition-colors"
                     >
-                      <Check className="w-4 h-4" aria-hidden="true" />
-                      <span>Complete Set {set.setNumber}</span>
+                      <Minus className="w-6 h-6" aria-hidden="true" />
                     </button>
-                  )}
-
-                  {errMsg && (
-                    <p
-                      role="alert"
-                      className="text-xs text-red-700 dark:text-red-400"
+                    <div className="text-center">
+                      <input
+                        type="number"
+                        min={0}
+                        max={200}
+                        inputMode="numeric"
+                        data-testid="sunday-max-reps-input"
+                        aria-label="Consecutive strict push-ups achieved"
+                        value={testMaxInput}
+                        onChange={(e) => {
+                          const v = Math.max(0, Math.min(200, Math.round(Number(e.target.value) || 0)));
+                          setTestMaxInput(v);
+                        }}
+                        className="w-24 text-center bg-white/10 border border-white/25 rounded-2xl font-mono text-4xl font-extrabold tabular-nums py-1.5 text-white focus:outline-none focus:ring-2 focus:ring-white/60"
+                      />
+                      <p className="text-[11px] text-white/75 mt-1">strict reps</p>
+                    </div>
+                    <button
+                      type="button"
+                      aria-label="Increase strict reps"
+                      onClick={() => setTestMaxInput((prev) => Math.min(200, prev + 1))}
+                      className="min-h-[52px] min-w-[52px] rounded-2xl bg-white/15 hover:bg-white/25 inline-flex items-center justify-center transition-colors"
                     >
-                      {errMsg}
-                    </p>
-                  )}
+                      <Plus className="w-6 h-6" aria-hidden="true" />
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      unlockWorkoutAudio();
+                      setTestCountdown(3);
+                    }}
+                    className="w-full min-h-[40px] rounded-xl bg-white/15 hover:bg-white/25 text-xs font-semibold text-white transition-colors"
+                  >
+                    Start 3-Second Countdown
+                  </button>
+
+                  <label className="flex items-start gap-2.5 text-xs text-white/90 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={testFormConfirmed}
+                      onChange={(e) => setTestFormConfirmed(e.target.checked)}
+                      className="mt-0.5 w-4 h-4 accent-[#FF795B]"
+                    />
+                    <span>
+                      I counted only consecutive, full-range strict push-ups with a straight body line.
+                    </span>
+                  </label>
+
+                  <button
+                    type="button"
+                    data-testid="confirm-sunday-test-btn"
+                    onClick={() => {
+                      const cleanVal = Math.max(0, Math.min(200, Math.round(testMaxInput)));
+                      setExercises((prev) =>
+                        prev.map((ex, ei) =>
+                          ei === currentIdx
+                            ? {
+                                ...ex,
+                                skipped: false,
+                                sets: ex.sets.map((s, si) =>
+                                  si === 0
+                                    ? {
+                                        ...s,
+                                        actualReps: String(cleanVal),
+                                        actualValue: cleanVal,
+                                        completed: true,
+                                        completedAt: new Date().toISOString(),
+                                      }
+                                    : s,
+                                ),
+                              }
+                            : ex,
+                        ),
+                      );
+                      setTestFormConfirmed(true);
+                    }}
+                    className="w-full min-h-[48px] rounded-xl bg-white text-[#101B3D] text-sm font-bold inline-flex items-center justify-center gap-2 hover:bg-white/95 transition-colors"
+                  >
+                    <Check className="w-4 h-4 text-[#087F73]" aria-hidden="true" />
+                    <span>
+                      {currentLogged.sets[0]?.completed
+                        ? `Updated: ${testMaxInput} Strict Reps`
+                        : `Confirm ${testMaxInput} Strict Reps`}
+                    </span>
+                  </button>
                 </div>
-              );
-            })}
-          </div>
+              )}
+            </div>
+          ) : (
+            <div className="divide-y divide-[var(--kc-border)] border-t border-[var(--kc-border)]">
+              {currentLogged.sets.map((set, si) => {
+                const isNextSet = si === activeSetIdx && !set.completed;
+                const errKey = getSetErrorKey(currentIdx, si);
+                const errMsg = setErrors[errKey];
+
+                return (
+                  <div key={set.setNumber} className="py-3 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="text-sm font-semibold text-[var(--kc-ink)] tabular-nums">
+                          Set {set.setNumber}
+                          {isNextSet ? (
+                            <span className="ml-2 text-[11px] font-medium text-[var(--kc-accent-text)]">
+                              Up next
+                            </span>
+                          ) : null}
+                        </p>
+                        <p className="text-xs text-[var(--kc-ink-muted)] tabular-nums">
+                          Target: {set.targetReps}
+                          {currentMetric.metricType === 'time' ? ' hold' : ''}
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        <div className="relative">
+                          <input
+                            type="text"
+                            inputMode={inputModeForMetric}
+                            aria-label={`Actual ${unitLabel} for set ${set.setNumber}`}
+                            aria-invalid={Boolean(errMsg)}
+                            value={set.actualReps}
+                            onChange={(e) => updateActualReps(currentIdx, si, e.target.value)}
+                            placeholder={unitLabel}
+                            className={`w-24 sm:w-28 min-h-[44px] pl-2.5 pr-11 rounded-lg bg-[var(--kc-surface-muted)] border text-base sm:text-sm font-mono text-center text-[var(--kc-ink)] tabular-nums ${
+                              errMsg ? 'border-red-500' : 'border-[var(--kc-border-strong)]'
+                            }`}
+                          />
+                          <span
+                            aria-hidden="true"
+                            className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[11px] font-medium text-[var(--kc-ink-muted)]"
+                          >
+                            {unitLabel}
+                          </span>
+                        </div>
+
+                        {!isNextSet && (
+                          <button
+                            type="button"
+                            aria-pressed={set.completed}
+                            onClick={() => validateAndCompleteSet(currentIdx, si)}
+                            aria-label={
+                              set.completed
+                                ? `Mark set ${set.setNumber} incomplete`
+                                : `Complete set ${set.setNumber}`
+                            }
+                            className={`min-h-[44px] min-w-[44px] rounded-xl flex items-center justify-center transition-colors ${
+                              set.completed
+                                ? 'bg-[var(--kc-accent)] text-[var(--kc-accent-on)]'
+                                : 'border border-[var(--kc-border-strong)] text-[var(--kc-ink-muted)] hover:bg-[var(--kc-surface-muted)]'
+                            }`}
+                          >
+                            <Check className="w-5 h-5" aria-hidden="true" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {isNextSet && (
+                      <button
+                        type="button"
+                        data-testid={`complete-set-${si + 1}`}
+                        onClick={() => validateAndCompleteSet(currentIdx, si)}
+                        className="w-full min-h-[46px] rounded-xl bg-[var(--kc-accent)] hover:bg-[var(--kc-accent-hover)] text-[var(--kc-accent-on)] text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
+                      >
+                        <Check className="w-4 h-4" aria-hidden="true" />
+                        <span>Complete Set {set.setNumber}</span>
+                      </button>
+                    )}
+
+                    {errMsg && (
+                      <p
+                        role="alert"
+                        className="text-xs text-red-700 dark:text-red-400"
+                      >
+                        {errMsg}
+                      </p>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
 
           <div className="flex flex-wrap items-center gap-2">
             <button

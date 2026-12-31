@@ -269,12 +269,60 @@ export function mergePlanWeeksSafely(
         }
       }
 
+      if (nextDay.recordedTestMaxReps === undefined && typeof incomingDay.recordedTestMaxReps === 'number') {
+        nextDay.recordedTestMaxReps = incomingDay.recordedTestMaxReps;
+        nextDay.recordedTestAt = incomingDay.recordedTestAt || new Date().toISOString();
+        nextDay.testSkipped = false;
+        dayChanged = true;
+      } else if (!nextDay.testSkipped && incomingDay.testSkipped && !nextDay.completed) {
+        nextDay.testSkipped = true;
+        nextDay.testSkippedReason = incomingDay.testSkippedReason;
+        dayChanged = true;
+      }
+
       if (dayChanged) changed = true;
       return dayChanged ? nextDay : baseDay;
     });
 
-    return days.some((d, i) => d !== baseWeek.days[i]) ? { ...baseWeek, days } : baseWeek;
+    let nextWeek: PlanWeek = days.some((d, i) => d !== baseWeek.days[i]) ? { ...baseWeek, days } : baseWeek;
+
+    if (incomingWeek.adaptivePushup) {
+      const baseMeta = baseWeek.adaptivePushup;
+      const inMeta = incomingWeek.adaptivePushup;
+      if (!baseMeta) {
+        nextWeek = { ...nextWeek, adaptivePushup: inMeta };
+        changed = true;
+      } else {
+        let metaChanged = false;
+        const mergedMeta = { ...baseMeta };
+        if (typeof mergedMeta.achievedMaxReps !== 'number' && typeof inMeta.achievedMaxReps === 'number') {
+          mergedMeta.achievedMaxReps = inMeta.achievedMaxReps;
+          mergedMeta.testStatus = 'completed';
+          metaChanged = true;
+        } else if (mergedMeta.testStatus === 'pending' && inMeta.testStatus !== 'pending') {
+          mergedMeta.testStatus = inMeta.testStatus;
+          metaChanged = true;
+        }
+        if (metaChanged) {
+          nextWeek = { ...nextWeek, adaptivePushup: mergedMeta };
+          changed = true;
+        }
+      }
+    }
+
+    return nextWeek;
   });
+
+  // Preserve newly generated adaptive weeks (e.g. Week 2, Week 3, Week 4) present in incomingWeeks
+  const existingWeekNums = new Set(weeks.map((w) => w.weekNumber));
+  const extraWeeks = incomingWeeks
+    .filter((w) => !existingWeekNums.has(w.weekNumber))
+    .sort((a, b) => a.weekNumber - b.weekNumber);
+  if (extraWeeks.length > 0) {
+    weeks.push(...extraWeeks);
+    weeks.sort((a, b) => a.weekNumber - b.weekNumber);
+    changed = true;
+  }
 
   return { weeks, changed, mergedCompletedDays };
 }
@@ -292,9 +340,13 @@ export function mergePlanProgressSafely(
   }
 
   const weekMerge = mergePlanWeeksSafely(baseCloudPlan.weeks, incomingLocalPlan.weeks);
+  const isWeeklyPushup =
+    baseCloudPlan.goalId === 'pushups' &&
+    weekMerge.weeks.some((w) => w.adaptivePushup?.version === 2 || w.days.some((d) => d.isWeeklyTest));
   const allDone =
     weekMerge.weeks.length > 0 &&
-    weekMerge.weeks.every((w) => w.days.every((d) => d.completed));
+    (!isWeeklyPushup || weekMerge.weeks.length >= 4) &&
+    weekMerge.weeks.every((w) => w.days.every((d) => d.completed || d.testSkipped));
   const nextStatus: TrainingPlan['status'] = allDone ? 'completed' : baseCloudPlan.status;
   const statusChanged = nextStatus !== baseCloudPlan.status;
 

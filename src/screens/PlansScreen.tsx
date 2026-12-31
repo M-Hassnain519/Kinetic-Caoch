@@ -8,13 +8,27 @@ import {
   Dumbbell,
   Flame,
   HeartPulse,
+  Loader2,
   Lock,
   Play,
   Plus,
+  Sparkles,
   Trash2,
+  Trophy,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { getExerciseById, isPushupWarmupExercise } from '../data/exercises';
+import { getExerciseById } from '../data/exercises';
+import { requestPushupWeekAI } from '../lib/api';
+import { buildPushupWeekLocal } from '../utils/planGenerator';
+import {
+  getPushupFinalSummary,
+  getPushupInitialMax,
+  getPushupOriginalTarget,
+  getReadyNextPushupWeekNumber,
+  isPushupWarmupDisplayItem,
+  isWeeklyAdaptivePushupPlan,
+  summarizePreviousWeekForAI,
+} from '../lib/pushupWeekly';
 import { ExerciseVisual } from '../components/ExerciseVisual';
 import { ExerciseDemoPlayer } from '../components/ExerciseDemoPlayer';
 import {
@@ -79,6 +93,7 @@ interface CalendarCell {
   programDay: number; // 1..30, 1..60, 1..90 (or legacy 1..28, 1..56, 1..84)
   dateIso: string;
   session: PlanDay | null;
+  isUngenerated?: boolean;
 }
 
 export const PlansScreen: React.FC<PlansScreenProps> = ({
@@ -87,7 +102,7 @@ export const PlansScreen: React.FC<PlansScreenProps> = ({
   onStartAssessment,
   onLaunchWorkout,
 }) => {
-  const { plans, workouts, activeDraft, deletePlan } = useApp();
+  const { plans, workouts, activeDraft, profile, deletePlan, updatePlan } = useApp();
   const [selectedPlanId, setSelectedPlanId] = useState<string | null>(
     initialPlanId || plans[0]?.id || null,
   );
@@ -96,6 +111,9 @@ export const PlansScreen: React.FC<PlansScreenProps> = ({
   const [selectedCellKey, setSelectedCellKey] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [expandedExKey, setExpandedExKey] = useState<string | null>(null);
+  const [genWeekBusy, setGenWeekBusy] = useState<boolean>(false);
+  const [genWeekError, setGenWeekError] = useState<string | null>(null);
+  const [lastGenNotice, setLastGenNotice] = useState<string | null>(null);
 
   // Jump straight to newly generated plan whenever initialPlanId updates
   useEffect(() => {
@@ -164,14 +182,21 @@ export const PlansScreen: React.FC<PlansScreenProps> = ({
         const cells: (CalendarCell | null)[] = [];
         let rowWeekNum = Math.min(currentPlan.weeks.length, Math.ceil(rowStart / 7));
 
+        const adaptivePushup = isWeeklyAdaptivePushupPlan(currentPlan);
         for (let pd = rowStart; pd <= rowStart + 6; pd++) {
           if (pd > rowEnd) {
             cells.push(null);
             continue;
           }
           const hit = sessionByProgramDay.get(pd);
+          const calendarWeekNum = Math.ceil(pd / 7);
+          const weekExists = currentPlan.weeks.some((w) => w.weekNumber === calendarWeekNum);
+          const isUngenerated = adaptivePushup && pd <= 28 && !weekExists;
           const weekNum =
-            hit?.weekNumber ?? Math.min(currentPlan.weeks.length, Math.ceil(pd / 7));
+            hit?.weekNumber ??
+            (isUngenerated
+              ? calendarWeekNum
+              : Math.min(currentPlan.weeks.length, calendarWeekNum));
           if (pd === rowStart) rowWeekNum = weekNum;
           const wd = ((pd - 1) % 7) + 1;
           const dateIso =
@@ -183,6 +208,7 @@ export const PlansScreen: React.FC<PlansScreenProps> = ({
             programDay: pd,
             dateIso,
             session: hit?.session || null,
+            isUngenerated,
           });
         }
         weeksInMonth.push({ weekNumber: rowWeekNum, cells });
@@ -228,7 +254,7 @@ export const PlansScreen: React.FC<PlansScreenProps> = ({
       .filter((c): c is CalendarCell => c !== null);
     if (selectedCellKey) {
       const found = allCells.find((c) => c.key === selectedCellKey);
-      if (found && found.session) return found;
+      if (found && (found.session || found.isUngenerated)) return found;
     }
     if (progression?.nextRequiredDay) {
       const nextCell = allCells.find(
@@ -375,6 +401,155 @@ export const PlansScreen: React.FC<PlansScreenProps> = ({
       {currentPlan && (() => {
         const isPushupPlan =
           currentPlan.goalId === 'pushups' && !/full\s*body/i.test(currentPlan.goalTitle);
+        const isAdaptivePushup = isWeeklyAdaptivePushupPlan(currentPlan);
+        const readyNextWeekNum = isAdaptivePushup
+          ? getReadyNextPushupWeekNumber(currentPlan)
+          : null;
+        const pushupFinalSummary = isAdaptivePushup
+          ? getPushupFinalSummary(currentPlan)
+          : null;
+
+        const handleGenerateAdaptiveWeek = async (targetWeekNum: 2 | 3 | 4) => {
+          if (genWeekBusy) return;
+          setGenWeekBusy(true);
+          setGenWeekError(null);
+          setLastGenNotice(null);
+          try {
+            const prevWeekNum = targetWeekNum - 1;
+            const prevWeek = currentPlan.weeks.find((w) => w.weekNumber === prevWeekNum);
+            const prevTestDay = prevWeek?.days.find((d) => d.isWeeklyTest);
+            const initialMaxReps = getPushupInitialMax(currentPlan);
+            const targetReps = getPushupOriginalTarget(currentPlan);
+            const prevMaxReps =
+              prevWeek?.adaptivePushup?.previousMaxReps ??
+              prevTestDay?.previousMaxReps ??
+              initialMaxReps;
+            const recordedScore =
+              typeof prevTestDay?.recordedTestMaxReps === 'number'
+                ? prevTestDay.recordedTestMaxReps
+                : typeof prevWeek?.adaptivePushup?.achievedMaxReps === 'number'
+                  ? prevWeek.adaptivePushup.achievedMaxReps
+                  : null;
+            const testSkipped =
+              recordedScore === null &&
+              (Boolean(prevTestDay?.testSkipped) ||
+                prevWeek?.adaptivePushup?.testStatus === 'missed_continued');
+            const w1Meta = currentPlan.weeks.find((w) => w.weekNumber === 1)?.adaptivePushup;
+            const minutesPerDay = w1Meta?.minutesPerDay || 20;
+
+            const prevSummary = summarizePreviousWeekForAI(
+              currentPlan,
+              workouts,
+              prevWeekNum,
+              recordedScore,
+              prevMaxReps,
+            );
+
+            let newWeek;
+            let genSource: 'ai' | 'local_engine' = 'local_engine';
+            const resolvedStartDate = currentPlan.startDate || planStartIso || getLocalTodayIso();
+            const buildLocalFallback = () =>
+              buildPushupWeekLocal({
+                weekNumber: targetWeekNum,
+                startDate: resolvedStartDate,
+                initialMaxReps,
+                previousMaxReps: prevMaxReps,
+                latestTestMaxReps: recordedScore,
+                testSkipped,
+                targetReps,
+                minutesPerDay,
+                experience: profile.experience,
+                equipment: profile.equipment,
+                age: profile.age,
+                heightCm: profile.heightCm,
+                weightKg: profile.weightKg,
+                gender: profile.gender,
+                previousWeekAnalysis: prevSummary.analysis,
+              });
+
+            const isOffline = typeof navigator !== 'undefined' && !navigator.onLine;
+            if (!isOffline) {
+              try {
+                const aiRes = await requestPushupWeekAI({
+                  weekNumber: targetWeekNum,
+                  startDate: resolvedStartDate,
+                  initialMaxReps,
+                  previousMaxReps: prevMaxReps,
+                  latestTestMaxReps: recordedScore,
+                  testSkipped,
+                  targetReps,
+                  minutesPerDay,
+                  profile,
+                  previousWeekSummary: prevSummary,
+                });
+                newWeek = aiRes.week;
+                genSource = 'ai';
+              } catch {
+                newWeek = buildLocalFallback();
+                genSource = 'local_engine';
+              }
+            } else {
+              newWeek = buildLocalFallback();
+              genSource = 'local_engine';
+            }
+
+            const mergedWeeks = [
+              ...currentPlan.weeks.filter((w) => w.weekNumber !== targetWeekNum),
+              newWeek,
+            ].sort((a, b) => a.weekNumber - b.weekNumber);
+
+            await updatePlan({
+              ...currentPlan,
+              weeks: mergedWeeks,
+              status: 'active',
+              updatedAt: new Date().toISOString(),
+            });
+            setSelectedWeekNum(targetWeekNum);
+            setSelectedCellKey(`d${(targetWeekNum - 1) * 7 + 1}`);
+            setLastGenNotice(
+              `Week ${targetWeekNum} generated (${genSource === 'ai' ? 'AI Coach' : 'Local coaching engine — offline fallback'}).`,
+            );
+          } catch (err) {
+            setGenWeekError(
+              err instanceof Error ? err.message : 'Could not generate next week.',
+            );
+          } finally {
+            setGenWeekBusy(false);
+          }
+        };
+
+        const handleContinueWithoutTest = async (weekNumber: number, dayId: string) => {
+          const nextWeeks = currentPlan.weeks.map((w) => {
+            if (w.weekNumber !== weekNumber) return w;
+            return {
+              ...w,
+              adaptivePushup: w.adaptivePushup
+                ? {
+                    ...w.adaptivePushup,
+                    testStatus: 'missed_continued' as const,
+                    achievedMaxReps: undefined,
+                  }
+                : undefined,
+              days: w.days.map((d) =>
+                d.id === dayId
+                  ? {
+                      ...d,
+                      testSkipped: true,
+                      testSkippedReason: 'continued_without_test',
+                      recordedTestMaxReps: undefined,
+                      recordedTestAt: undefined,
+                    }
+                  : d,
+              ),
+            };
+          });
+          await updatePlan({
+            ...currentPlan,
+            weeks: nextWeeks,
+            updatedAt: new Date().toISOString(),
+          });
+        };
+
         return (
         <div className="space-y-4">
           {/* A. PLAN OVERVIEW */}
@@ -696,6 +871,143 @@ export const PlansScreen: React.FC<PlansScreenProps> = ({
           </section>
           )}
 
+          {/* ADAPTIVE PUSH-UP: Final 30-Day Comparison Summary (when Week 4 completes) */}
+          {isAdaptivePushup && pushupFinalSummary?.isFinalWeekComplete && (
+            <section
+              data-testid="pushup-final-summary-card"
+              className="rounded-2xl bg-gradient-to-br from-[#101B3D] to-[#087F73] text-white p-4 sm:p-5 space-y-3 shadow-md"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <p className="text-[11px] font-bold uppercase tracking-[0.12em] text-[#FFB39F]">
+                    30-Day Push-up Summary
+                  </p>
+                  <h2 className="font-display text-xl font-extrabold">
+                    {pushupFinalSummary.targetAchieved
+                      ? 'Target Achieved!'
+                      : '30-Day Cycle Complete'}
+                  </h2>
+                </div>
+                <Trophy className="w-6 h-6 text-[#FFB39F] shrink-0" aria-hidden="true" />
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
+                <div className="rounded-xl bg-white/10 p-2.5">
+                  <p className="text-[10px] uppercase text-white/75">Starting Max</p>
+                  <p className="font-mono text-lg font-extrabold tabular-nums">
+                    {pushupFinalSummary.initialMaxReps}
+                  </p>
+                </div>
+                <div className="rounded-xl bg-white/10 p-2.5">
+                  <p className="text-[10px] uppercase text-white/75">Latest Test</p>
+                  <p className="font-mono text-lg font-extrabold tabular-nums">
+                    {pushupFinalSummary.latestWeeklyMaxReps ?? '—'}
+                  </p>
+                </div>
+                <div className="rounded-xl bg-white/10 p-2.5">
+                  <p className="text-[10px] uppercase text-white/75">Final Max</p>
+                  <p className="font-mono text-lg font-extrabold tabular-nums">
+                    {pushupFinalSummary.finalAchievedMaxReps ?? '—'}
+                  </p>
+                </div>
+                <div className="rounded-xl bg-white/15 p-2.5">
+                  <p className="text-[10px] uppercase text-white/75">Target</p>
+                  <p className="font-mono text-lg font-extrabold tabular-nums text-[#7EE8DA]">
+                    {pushupFinalSummary.originalTargetReps}
+                  </p>
+                </div>
+              </div>
+              <p className="text-xs text-white/85 tabular-nums">
+                Actual improvement:{' '}
+                <strong className="text-white">
+                  {pushupFinalSummary.actualImprovementReps !== null
+                    ? `${pushupFinalSummary.actualImprovementReps >= 0 ? '+' : ''}${pushupFinalSummary.actualImprovementReps} strict reps`
+                    : 'No Sunday test score recorded'}
+                </strong>
+                . Recorded weekly tests:{' '}
+                {pushupFinalSummary.weeklyRecords
+                  .map((r) =>
+                    r.maxReps !== null
+                      ? `W${r.weekNumber}: ${r.maxReps}`
+                      : r.status === 'missed_continued'
+                        ? `W${r.weekNumber}: skipped`
+                        : `W${r.weekNumber}: —`,
+                  )
+                  .join(' · ')}
+              </p>
+            </section>
+          )}
+
+          {/* ADAPTIVE PUSH-UP: Generate Next Week Card */}
+          {isAdaptivePushup && readyNextWeekNum !== null && (() => {
+            const prevWeek = currentPlan.weeks.find((w) => w.weekNumber === readyNextWeekNum - 1);
+            const prevTestDay = prevWeek?.days.find((d) => d.isWeeklyTest);
+            const completedNormal = (prevWeek?.days || []).filter((d) => !d.isWeeklyTest && d.completed).length;
+            const prevScore =
+              typeof prevTestDay?.recordedTestMaxReps === 'number'
+                ? prevTestDay.recordedTestMaxReps
+                : typeof prevWeek?.adaptivePushup?.achievedMaxReps === 'number'
+                  ? prevWeek.adaptivePushup.achievedMaxReps
+                  : null;
+            return (
+              <section
+                data-testid="generate-adaptive-week-card"
+                className="rounded-2xl bg-gradient-to-br from-[#101B3D] to-[#087F73] text-white p-4 sm:p-5 space-y-3 shadow-md"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <p className="text-[11px] font-bold uppercase tracking-[0.12em] text-[#FFB39F]">
+                      Week {readyNextWeekNum - 1} Complete · Adaptive Step
+                    </p>
+                    <h2 className="font-display text-lg font-extrabold">
+                      Ready to Generate Week {readyNextWeekNum}
+                    </h2>
+                  </div>
+                  <Sparkles className="w-5 h-5 text-[#FFB39F] shrink-0" aria-hidden="true" />
+                </div>
+                <p className="text-xs text-white/85 leading-relaxed">
+                  Based on your real Week {readyNextWeekNum - 1} data ({completedNormal}/4 workouts completed ·{' '}
+                  {prevScore !== null
+                    ? `Sunday test: ${prevScore} strict reps`
+                    : 'Sunday test skipped — keeping conservative baseline'}
+                  ). Original target stays at{' '}
+                  <strong className="text-white">{getPushupOriginalTarget(currentPlan)} reps</strong>.
+                </p>
+                {genWeekError && (
+                  <p className="text-xs text-[#FFD1C7]">{genWeekError}</p>
+                )}
+                <button
+                  type="button"
+                  data-testid="plans-generate-next-week-btn"
+                  disabled={genWeekBusy}
+                  onClick={() => void handleGenerateAdaptiveWeek(readyNextWeekNum)}
+                  className="w-full min-h-[46px] rounded-xl bg-white text-[#101B3D] text-sm font-bold inline-flex items-center justify-center gap-2 hover:bg-white/95 transition-colors disabled:opacity-60"
+                >
+                  {genWeekBusy ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                      <span>Generating Week {readyNextWeekNum}…</span>
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles className="w-4 h-4 text-[#087F73]" aria-hidden="true" />
+                      <span>Generate Week {readyNextWeekNum} Plan</span>
+                    </>
+                  )}
+                </button>
+              </section>
+            );
+          })()}
+
+          {lastGenNotice && (
+            <p
+              role="status"
+              data-testid="week-generated-notice"
+              className="rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 px-3.5 py-2.5 text-xs font-medium text-emerald-800 dark:text-emerald-200"
+            >
+              {lastGenNotice}
+            </p>
+          )}
+
           {/* B. FULL-DURATION MONTHLY CALENDAR */}
           <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 sm:p-5 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -770,6 +1082,8 @@ export const PlansScreen: React.FC<PlansScreenProps> = ({
                       }
                       const isSelected = selectedCell?.key === cell.key;
                       const isTraining = Boolean(cell.session);
+                      const isWeeklyTestCell = Boolean(cell.session?.isWeeklyTest);
+                      const isTestSkippedCell = Boolean(cell.session?.testSkipped);
                       const isRecovery = cell.session?.sessionType === 'recovery';
                       const dayState = progression?.getCalendarDayStatus(
                         cell.programDay,
@@ -784,6 +1098,33 @@ export const PlansScreen: React.FC<PlansScreenProps> = ({
                       const isCurrentDay =
                         currentProgramDay?.day === cell.programDay ||
                         Boolean(dayState?.isNextRequired);
+
+                      if (cell.isUngenerated) {
+                        return (
+                          <button
+                            key={cell.key}
+                            type="button"
+                            data-ungenerated="true"
+                            data-program-day={cell.programDay}
+                            aria-pressed={isSelected}
+                            onClick={() => {
+                              setSelectedWeekNum(cell.weekNumber);
+                              setSelectedCellKey(cell.key);
+                            }}
+                            aria-label={`Day ${cell.programDay} — Week ${cell.weekNumber} not yet generated`}
+                            className={`min-h-[46px] sm:min-h-[52px] rounded-lg border border-dashed flex flex-col items-center justify-center px-0.5 py-1 text-[11px] sm:text-xs tabular-nums transition-all bg-slate-50/70 dark:bg-slate-900/40 text-slate-400 dark:text-slate-500 border-slate-300/80 dark:border-slate-700/80 ${
+                              isSelected
+                                ? 'ring-2 ring-[var(--kc-accent-stroke)] ring-offset-1 ring-offset-[var(--kc-surface)]'
+                                : ''
+                            }`}
+                          >
+                            <span className="font-medium leading-none">D{cell.programDay}</span>
+                            <span className="mt-1 leading-none text-[8px] sm:text-[9px] font-medium uppercase">
+                              {cell.weekDay === 7 ? 'Test?' : '—'}
+                            </span>
+                          </button>
+                        );
+                      }
 
                       if (!isTraining) {
                         return (
@@ -808,14 +1149,25 @@ export const PlansScreen: React.FC<PlansScreenProps> = ({
 
                       let cellStyle =
                         'bg-[var(--kc-accent-soft)] text-[var(--kc-accent-text)] border-[var(--kc-accent-stroke)]/40';
-                      let cellBadge = isRecovery ? 'Rec' : 'Go';
+                      let cellBadge = isWeeklyTestCell ? 'Test' : isRecovery ? 'Rec' : 'Go';
                       let statusLabel = cell.session!.title;
 
-                      if (isDone) {
+                      if (isTestSkippedCell) {
                         cellStyle =
-                          'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700';
-                        cellBadge = '✓';
-                        statusLabel = 'completed workout';
+                          'bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border-amber-300 dark:border-amber-700 border-dashed';
+                        cellBadge = 'Skip';
+                        statusLabel = 'Sunday test missed — continued without test score';
+                      } else if (isDone) {
+                        cellStyle = isWeeklyTestCell
+                          ? 'bg-[#101B3D] text-white border-[#087F73]'
+                          : 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700';
+                        cellBadge =
+                          isWeeklyTestCell && typeof cell.session?.recordedTestMaxReps === 'number'
+                            ? `${cell.session.recordedTestMaxReps}r`
+                            : '✓';
+                        statusLabel = isWeeklyTestCell
+                          ? `completed Sunday test (${cell.session?.recordedTestMaxReps ?? 'logged'} reps)`
+                          : 'completed workout';
                       } else if (isInProgress) {
                         cellStyle =
                           'bg-[var(--kc-accent-soft)] text-[var(--kc-accent-text)] border-[var(--kc-accent-stroke)]';
@@ -824,13 +1176,19 @@ export const PlansScreen: React.FC<PlansScreenProps> = ({
                       } else if (isMissed) {
                         cellStyle =
                           'bg-rose-50 dark:bg-rose-950/45 text-rose-800 dark:text-rose-300 border-rose-300 dark:border-rose-700';
-                        cellBadge = 'Miss';
+                        cellBadge = isWeeklyTestCell ? 'Test!' : 'Miss';
                         statusLabel = `${cell.session!.title} (missed — ready to resume)`;
                       } else if (isLocked) {
-                        cellStyle =
-                          'bg-slate-100/80 dark:bg-slate-800/50 text-slate-500 dark:text-slate-400 border-slate-200 dark:border-slate-700/80';
-                        cellBadge = 'Lock';
+                        cellStyle = isWeeklyTestCell
+                          ? 'bg-[#101B3D]/5 dark:bg-slate-800/70 text-[#101B3D]/70 dark:text-slate-300 border-[#FF795B]/40'
+                          : 'bg-slate-100/80 dark:bg-slate-800/50 text-slate-500 dark:text-slate-400 border-slate-200 dark:border-slate-700/80';
+                        cellBadge = isWeeklyTestCell ? 'Test' : 'Lock';
                         statusLabel = `${cell.session!.title} (locked — preview only)`;
+                      } else if (isWeeklyTestCell) {
+                        cellStyle =
+                          'bg-[#FFF5F2] dark:bg-[#2C1A17] text-[#C84E32] dark:text-[#FFA28C] border-[#FF795B]/60';
+                        cellBadge = 'Test';
+                        statusLabel = `${cell.session!.title} (Sunday max strict test)`;
                       } else if (isRecovery) {
                         cellStyle =
                           'bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-300 border-amber-300 dark:border-amber-700';
@@ -841,7 +1199,7 @@ export const PlansScreen: React.FC<PlansScreenProps> = ({
                         <button
                           key={cell.key}
                           type="button"
-                          data-day-status={status}
+                          data-day-status={isTestSkippedCell ? 'test_skipped' : status}
                           data-program-day={cell.programDay}
                           aria-pressed={isSelected}
                           onClick={() => {
@@ -861,7 +1219,7 @@ export const PlansScreen: React.FC<PlansScreenProps> = ({
                             D{cell.programDay}
                           </span>
                           <span className="mt-1 leading-none text-[9px] sm:text-[10px] font-semibold uppercase inline-flex items-center gap-0.5">
-                            {isLocked ? (
+                            {isLocked && !isWeeklyTestCell ? (
                               <Lock className="w-2.5 h-2.5" aria-hidden="true" />
                             ) : (
                               cellBadge
@@ -934,7 +1292,11 @@ export const PlansScreen: React.FC<PlansScreenProps> = ({
                     {formatShortDate(selectedCell.dateIso)}
                   </p>
                   <h3 className="mt-0.5 text-base sm:text-lg font-semibold text-slate-900 dark:text-slate-100">
-                    {selectedCell.session ? selectedCell.session.title : 'Rest & Recovery Day'}
+                    {selectedCell.isUngenerated
+                      ? `Week ${selectedCell.weekNumber} — Not Yet Generated`
+                      : selectedCell.session
+                        ? selectedCell.session.title
+                        : 'Rest & Recovery Day'}
                   </h3>
                 </div>
                 {isSelectedDone ? (
@@ -1111,15 +1473,18 @@ export const PlansScreen: React.FC<PlansScreenProps> = ({
                     }
 
                     const isRecoverySession = selectedCell.session.sessionType === 'recovery';
-                    const isWarmupRow = (pe: PlanDay['exercises'][number]) =>
-                      isPushupWarmupExercise(pe.exerciseId) && pe.sets <= 2 && pe.restSeconds <= 45;
+                    const isWeeklyTestSession = Boolean(selectedCell.session.isWeeklyTest);
+                    const isWarmupRow = (pe: PlanDay['exercises'][number], idx: number) => {
+                      if (isWeeklyTestSession) return idx < selectedCell.session!.exercises.length - 1;
+                      return isPushupWarmupDisplayItem(pe.exerciseId, pe.sets, pe.restSeconds);
+                    };
                     const indexed = selectedCell.session.exercises.map((pe, idx) => ({ pe, idx }));
                     const warmups = isRecoverySession
                       ? indexed
-                      : indexed.filter(({ pe }) => isWarmupRow(pe));
+                      : indexed.filter(({ pe, idx }) => isWarmupRow(pe, idx));
                     const mains = isRecoverySession
                       ? []
-                      : indexed.filter(({ pe }) => !isWarmupRow(pe));
+                      : indexed.filter(({ pe, idx }) => !isWarmupRow(pe, idx));
 
                     return (
                       <div className="space-y-3 pt-1">
@@ -1198,38 +1563,83 @@ export const PlansScreen: React.FC<PlansScreenProps> = ({
                       activeDraft.planId === currentPlan.id &&
                       activeDraft.weekNumber === selectedCell.weekNumber &&
                       activeDraft.dayId === selectedCell.session!.id;
+                    const isSundayTest = Boolean(selectedCell.session!.isWeeklyTest);
+                    const isTestSkipped = Boolean(selectedCell.session!.testSkipped);
                     return (
-                      <button
-                        type="button"
-                        data-testid="launch-workout-btn"
-                        onClick={() =>
-                          onLaunchWorkout(
-                            currentPlan,
-                            selectedCell.weekNumber,
-                            selectedCell.session!,
-                            selectedCell.programDay,
-                          )
-                        }
-                        className={`w-full min-h-[46px] rounded-xl inline-flex items-center justify-center gap-2 text-sm font-semibold transition-colors ${
-                          selectedCell.session!.completed && !matchesDraft
-                            ? 'border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
-                            : 'bg-[var(--kc-accent)] hover:bg-[var(--kc-accent-hover)] text-[var(--kc-accent-on)]'
-                        }`}
-                      >
-                        <Play className="w-4 h-4 fill-current" aria-hidden="true" />
-                        <span>
-                          {matchesDraft
-                            ? 'Resume Workout'
-                            : isSelectedMissed
-                              ? 'Start Missed Session'
-                              : selectedCell.session!.completed
-                                ? 'Repeat Workout'
-                                : 'Play Workout'}
-                        </span>
-                      </button>
+                      <div className="space-y-2.5">
+                        {isSundayTest && isTestSkipped && (
+                          <div
+                            data-testid="missed-test-continued-notice"
+                            className="rounded-xl bg-amber-50 dark:bg-amber-950/35 border border-amber-200 dark:border-amber-800 p-3 text-xs text-amber-900 dark:text-amber-200"
+                          >
+                            Missed Sunday test — you chose to continue without recording a rep count. No test score was fabricated.
+                          </div>
+                        )}
+                        <button
+                          type="button"
+                          data-testid="launch-workout-btn"
+                          onClick={() =>
+                            onLaunchWorkout(
+                              currentPlan,
+                              selectedCell.weekNumber,
+                              selectedCell.session!,
+                              selectedCell.programDay,
+                            )
+                          }
+                          className={`w-full min-h-[46px] rounded-xl inline-flex items-center justify-center gap-2 text-sm font-semibold transition-colors ${
+                            selectedCell.session!.completed && !matchesDraft
+                              ? 'border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+                              : 'bg-[var(--kc-accent)] hover:bg-[var(--kc-accent-hover)] text-[var(--kc-accent-on)]'
+                          }`}
+                        >
+                          <Play className="w-4 h-4 fill-current" aria-hidden="true" />
+                          <span>
+                            {matchesDraft
+                              ? 'Resume Workout'
+                              : isSundayTest && !selectedCell.session!.completed
+                                ? isTestSkipped || isSelectedMissed
+                                  ? 'Take Test Today'
+                                  : 'Start Sunday Max Test'
+                                : isSelectedMissed
+                                  ? 'Start Missed Session'
+                                  : selectedCell.session!.completed
+                                    ? isSundayTest
+                                      ? 'Retake Test'
+                                      : 'Repeat Workout'
+                                    : 'Play Workout'}
+                          </span>
+                        </button>
+                        {isSundayTest && !selectedCell.session!.completed && !isTestSkipped && (
+                          <button
+                            type="button"
+                            data-testid="continue-without-test-btn"
+                            onClick={() =>
+                              void handleContinueWithoutTest(
+                                selectedCell.weekNumber,
+                                selectedCell.session!.id,
+                              )
+                            }
+                            className="w-full min-h-[42px] rounded-xl border border-dashed border-amber-400 dark:border-amber-700 bg-amber-50/60 dark:bg-amber-950/25 text-xs font-semibold text-amber-900 dark:text-amber-200 hover:bg-amber-100/70 transition-colors"
+                          >
+                            Missed Sunday test? Continue Without Test Result
+                          </button>
+                        )}
+                      </div>
                     );
                   })()}
                 </>
+              ) : selectedCell.isUngenerated ? (
+                <div
+                  data-testid="ungenerated-week-notice"
+                  className="rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-dashed border-slate-300 dark:border-slate-700 p-4 text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed space-y-1.5"
+                >
+                  <p className="font-semibold text-slate-800 dark:text-slate-100">
+                    Adaptive schedule not generated yet
+                  </p>
+                  <p>
+                    Week {selectedCell.weekNumber} will be built after Week {selectedCell.weekNumber - 1}&apos;s Sunday maximum strict push-up test (or after choosing to continue without a test result). No future workouts are pre-invented.
+                  </p>
+                </div>
               ) : (
                 <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
                   {currentPlan.weeks.find((w) => w.weekNumber === selectedCell.weekNumber)

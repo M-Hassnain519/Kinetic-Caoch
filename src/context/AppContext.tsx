@@ -22,6 +22,7 @@ import {
   isWorkoutLogFullCompletion,
   type LaunchPermissionResult,
 } from '../lib/progressionRules';
+import { isWeeklyAdaptivePushupPlan, PUSHUP_TOTAL_WEEKS } from '../lib/pushupWeekly';
 import {
   enqueueSyncOp,
   flushSyncQueue,
@@ -93,6 +94,7 @@ interface AppContextValue {
     dayId: string,
     adaptation: AdaptationResult | null,
     nextDay?: PlanDay | null,
+    options?: { recordedTestMaxReps?: number },
   ) => Promise<void>;
   acceptPendingAdaptation: (
     planId: string,
@@ -883,6 +885,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       dayId: string,
       adaptation: AdaptationResult | null,
       nextDay?: PlanDay | null,
+      options?: { recordedTestMaxReps?: number },
     ) => {
       const scope = activeScopeRef.current;
       const currentUser = activeUserRef.current;
@@ -938,11 +941,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (sanitizeDocId(p.id) !== cleanTargetPlanId) return p;
         let planChanged = false;
         const weeks = p.weeks.map((w) => {
+          let weekTestRecorded = false;
           const days = w.days.map((d) => {
             if (w.weekNumber === weekNumber && d.id === dayId) {
-              if (isFullCompletion && !d.completed) {
+              const hasTestScore =
+                typeof options?.recordedTestMaxReps === 'number' &&
+                Number.isFinite(options.recordedTestMaxReps) &&
+                Boolean(d.isWeeklyTest);
+              if (hasTestScore) weekTestRecorded = true;
+              if ((isFullCompletion && !d.completed) || hasTestScore) {
                 planChanged = true;
-                return { ...d, completed: true, completedAt: cleanLog.createdAt };
+                return {
+                  ...d,
+                  ...(isFullCompletion ? { completed: true, completedAt: cleanLog.createdAt } : {}),
+                  ...(hasTestScore
+                    ? {
+                        recordedTestMaxReps: Math.max(0, Math.round(options!.recordedTestMaxReps!)),
+                        recordedTestAt: cleanLog.createdAt,
+                        testSkipped: false,
+                        testSkippedReason: undefined,
+                      }
+                    : {}),
+                };
               }
               return d;
             }
@@ -971,11 +991,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             }
             return d;
           });
+          if (weekTestRecorded && w.adaptivePushup) {
+            return {
+              ...w,
+              adaptivePushup: {
+                ...w.adaptivePushup,
+                achievedMaxReps: Math.max(0, Math.round(options!.recordedTestMaxReps!)),
+                testStatus: 'completed' as const,
+              },
+              days,
+            };
+          }
           return { ...w, days };
         });
 
         if (!planChanged) return p;
-        const allDone = weeks.length > 0 && weeks.every((w) => w.days.every((d) => d.completed));
+        const isAdaptivePushup = isWeeklyAdaptivePushupPlan({ ...p, weeks });
+        const allDone =
+          weeks.length > 0 &&
+          (!isAdaptivePushup || weeks.length >= PUSHUP_TOTAL_WEEKS) &&
+          weeks.every((w) =>
+            w.days.every((d) => d.completed || (isAdaptivePushup && Boolean(d.testSkipped))),
+          );
         const nextPlan: TrainingPlan = {
           ...p,
           weeks,

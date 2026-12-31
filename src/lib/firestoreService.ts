@@ -294,8 +294,13 @@ export const firestoreService = {
           existingWeeks.length > 0
             ? mergePlanWeeksSafely(existingWeeks, plan.weeks).weeks
             : plan.weeks;
+        const isWeeklyPushup =
+          plan.goalId === 'pushups' &&
+          safeWeeks.some((w) => w.adaptivePushup?.version === 2 || w.days.some((d) => d.isWeeklyTest));
         const allDone =
-          safeWeeks.length > 0 && safeWeeks.every((w) => w.days.every((d) => d.completed));
+          safeWeeks.length > 0 &&
+          (!isWeeklyPushup || safeWeeks.length >= 4) &&
+          safeWeeks.every((w) => w.days.every((d) => d.completed || d.testSkipped));
         await updateDoc(ref, {
           status: allDone ? 'completed' : plan.status,
           weeks: stripUndefined(safeWeeks.slice(0, 12)),

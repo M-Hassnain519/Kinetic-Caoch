@@ -171,6 +171,14 @@ export interface PlanDay {
     source: 'ai' | 'local_engine';
     sourceWorkoutId?: string;
   };
+  /** Optional Weekly Adaptive Push-up test fields (nested inside plan.weeks — zero new top-level Firestore keys) */
+  isWeeklyTest?: boolean;
+  testTargetReps?: number;
+  previousMaxReps?: number;
+  recordedTestMaxReps?: number;
+  recordedTestAt?: string;
+  testSkipped?: boolean;
+  testSkippedReason?: string;
   /** Bounded recent decision history keyed to immutable workout IDs for accurate status reporting */
   adaptationDecisions?: AdaptationDecisionRecord[];
 }
@@ -184,11 +192,44 @@ export interface AdaptationDecisionRecord {
   source: 'ai' | 'local_engine';
 }
 
+export interface PushupWeeklyAnalysis {
+  completedWorkouts: number;
+  plannedWorkouts: number;
+  skippedExercises: number;
+  avgRpe?: number;
+  painReported: boolean;
+  fatigueReported?: boolean;
+  repDeltaVsPrevious?: number | null;
+}
+
+export interface PushupWeekMeta {
+  version: 2;
+  initialMaxReps: number;
+  targetReps: number;
+  minutesPerDay: number;
+  previousMaxReps: number;
+  achievedMaxReps?: number;
+  testStatus: 'pending' | 'completed' | 'missed_continued';
+  generatedAt: string;
+  generatedBy: 'ai' | 'local_engine';
+  adaptationSummary?: string;
+  weeklyAnalysis?: PushupWeeklyAnalysis;
+  equipment?: string[];
+  experience?: ExperienceLevel;
+  profileSnapshot?: {
+    age: number;
+    heightCm?: number;
+    weightKg?: number;
+    gender?: GenderOption;
+  };
+}
+
 export interface PlanWeek {
   weekNumber: number;
   focus: string;
   progressionFocus?: string;
   recoveryGuidance?: string;
+  adaptivePushup?: PushupWeekMeta;
   days: PlanDay[];
 }
 
