@@ -7,6 +7,7 @@ import type {
   PlanWeek,
   PostWorkoutFeedback,
   ProgramDifficulty,
+  PullupWeekMeta,
   PushupWeekMeta,
   TrainingPlan,
   UserProfile,
@@ -32,6 +33,15 @@ import {
   PUSHUP_WEEKLY_EVENT_OFFSETS,
   type PreviousWeekContextPayload,
 } from './pushupWeekly';
+import {
+  getPullupProgramDaysForWeek,
+  PULLUP_ADVANCED_MAIN_SET,
+  PULLUP_ADVANCED_MIN_STRICT_REPS,
+  PULLUP_MAIN_SET,
+  PULLUP_WARMUP_SET,
+  PULLUP_WEEKLY_EVENT_OFFSETS,
+  type PullupPreviousWeekContextPayload,
+} from './pullupWeekly';
 
 export interface ServerHealth {
   ok: boolean;
@@ -76,6 +86,7 @@ interface RawPlanWeekPayload {
   progressionFocus?: string;
   recoveryGuidance?: string;
   adaptivePushup?: PushupWeekMeta;
+  adaptivePullup?: PullupWeekMeta;
   days: RawPlanDayPayload[];
 }
 
@@ -134,7 +145,9 @@ export async function requestAIPlan(params: {
           : 'normal');
 
   const isPushupGoal = params.goalId === 'pushups' && !params.fullBody && programKey !== 'full_body';
-  const effectiveDuration: PlanDurationMonths = isPushupGoal ? 1 : params.durationMonths;
+  const isPullupGoal = params.goalId === 'pullups' && !params.fullBody && programKey !== 'full_body';
+  const isAdaptiveWeeklyGoal = isPushupGoal || isPullupGoal;
+  const effectiveDuration: PlanDurationMonths = isAdaptiveWeeklyGoal ? 1 : params.durationMonths;
   const targetDays = getTargetDaysForDuration(effectiveDuration);
   const expectedWeeks = getStorageWeekCountForDuration(effectiveDuration);
 
@@ -194,7 +207,7 @@ export async function requestAIPlan(params: {
         assessment: {
           ...params.assessment,
           durationMonths: effectiveDuration,
-          ...(isPushupGoal ? { daysPerWeek: 5 } : {}),
+          ...(isAdaptiveWeeklyGoal ? { daysPerWeek: 5 } : {}),
           difficulty: resolvedDifficulty,
         },
         availableExercises,
@@ -221,11 +234,11 @@ export async function requestAIPlan(params: {
     throw new Error('Could not verify programme source. Please try again.');
   }
 
-  const expectedDaysPerWeek = isPushupGoal ? 5 : Number(params.assessment.daysPerWeek);
-  const expectedWeekCountForResponse = isPushupGoal ? 1 : expectedWeeks;
+  const expectedDaysPerWeek = isAdaptiveWeeklyGoal ? 5 : Number(params.assessment.daysPerWeek);
+  const expectedWeekCountForResponse = isAdaptiveWeeklyGoal ? 1 : expectedWeeks;
   const rawWeeks = Array.isArray(data.plan.weeks) ? data.plan.weeks : [];
 
-  // Strictly validate complete storage week count (Push-up v2 returns ONLY Week 1; others return 5 / 9 / 12)
+  // Strictly validate complete storage week count (Push-up/Pull-up v2 return ONLY Week 1; others return 5 / 9 / 12)
   if (rawWeeks.length !== expectedWeekCountForResponse) {
     throw new Error(
       `An incomplete schedule was returned (${rawWeeks.length} of ${expectedWeekCountForResponse} blocks). Please try again.`,
@@ -240,8 +253,11 @@ export async function requestAIPlan(params: {
 
   const validExerciseIds = new Set(availableExercises.map((e) => e.id));
   const pushupApprovedSet = new Set<string>([...PUSHUP_WARMUP_SET, ...PUSHUP_MAIN_SET]);
+  const pullupApprovedSet = new Set<string>([...PULLUP_WARMUP_SET, ...PULLUP_MAIN_SET]);
   const currentPushupMax = isPushupGoal ? Number(params.assessment.currentMaxReps || 0) : 0;
   const targetPushupReps = isPushupGoal ? Number(params.assessment.targetReps || 20) : 0;
+  const currentPullupMax = isPullupGoal ? Number(params.assessment.currentMaxReps || 0) : 0;
+  const targetPullupReps = isPullupGoal ? Number(params.assessment.targetReps || 5) : 0;
   let maxProgramDaySeen = 0;
 
   const validatedWeeks: PlanWeek[] = rawWeeks.map((w, idx) => {
@@ -253,11 +269,13 @@ export async function requestAIPlan(params: {
     }
     const expectedProgramDays = isPushupGoal
       ? getPushupProgramDaysForWeek(expectedWeekNum)
-      : getProgramDaysForWeekBucket(
-          effectiveDuration,
-          expectedWeekNum,
-          expectedDaysPerWeek || 3,
-        );
+      : isPullupGoal
+        ? getPullupProgramDaysForWeek(expectedWeekNum)
+        : getProgramDaysForWeekBucket(
+            effectiveDuration,
+            expectedWeekNum,
+            expectedDaysPerWeek || 3,
+          );
     if (!Array.isArray(w.days) || w.days.length !== expectedProgramDays.length) {
       throw new Error(
         `Week ${expectedWeekNum} returned ${Array.isArray(w.days) ? w.days.length : 0} sessions instead of ${expectedProgramDays.length}. Please retry.`,
@@ -274,7 +292,7 @@ export async function requestAIPlan(params: {
         typeof d.programDay === 'number' && d.programDay >= 1
           ? d.programDay
           : expectedProgramDays[di];
-      if (isPushupGoal && resolvedProgramDay !== expectedProgramDays[di]) {
+      if (isAdaptiveWeeklyGoal && resolvedProgramDay !== expectedProgramDays[di]) {
         throw new Error(
           `Week ${expectedWeekNum} day mismatch (expected Day ${expectedProgramDays[di]}, got ${resolvedProgramDay}). Please retry.`,
         );
@@ -290,7 +308,9 @@ export async function requestAIPlan(params: {
 
       const isTestDay = isPushupGoal
         ? di === PUSHUP_WEEKLY_EVENT_OFFSETS.length - 1 || Boolean(d.isWeeklyTest)
-        : Boolean(d.isWeeklyTest);
+        : isPullupGoal
+          ? di === PULLUP_WEEKLY_EVENT_OFFSETS.length - 1 || Boolean(d.isWeeklyTest)
+          : Boolean(d.isWeeklyTest);
 
       const validatedExercises = d.exercises.map((ex) => {
         if (!validExerciseIds.has(ex.exerciseId)) {
@@ -303,6 +323,11 @@ export async function requestAIPlan(params: {
             `Push-up session referenced an unapproved exercise (${ex.exerciseId}). Please retry.`,
           );
         }
+        if (isPullupGoal && !pullupApprovedSet.has(ex.exerciseId)) {
+          throw new Error(
+            `Pull-up session referenced an unapproved exercise (${ex.exerciseId}). Please retry.`,
+          );
+        }
         if (
           isPushupGoal &&
           !isTestDay &&
@@ -311,6 +336,16 @@ export async function requestAIPlan(params: {
         ) {
           throw new Error(
             `Beginner Push-up plan included an advanced variation (${ex.exerciseId}). Please retry.`,
+          );
+        }
+        if (
+          isPullupGoal &&
+          !isTestDay &&
+          currentPullupMax < PULLUP_ADVANCED_MIN_STRICT_REPS &&
+          PULLUP_ADVANCED_MAIN_SET.has(ex.exerciseId)
+        ) {
+          throw new Error(
+            `Pull-up plan included an advanced variation (${ex.exerciseId}) too early. Please retry.`,
           );
         }
         return {
@@ -336,12 +371,18 @@ export async function requestAIPlan(params: {
         ...(isTestDay
           ? {
               isWeeklyTest: true,
-              testTargetReps:
-                typeof d.testTargetReps === 'number' && d.testTargetReps > 0
+              testTargetReps: isPullupGoal
+                ? targetPullupReps || d.testTargetReps
+                : typeof d.testTargetReps === 'number' && d.testTargetReps > 0
                   ? targetPushupReps || d.testTargetReps
                   : targetPushupReps || undefined,
-              previousMaxReps:
-                typeof d.previousMaxReps === 'number' ? d.previousMaxReps : currentPushupMax,
+              previousMaxReps: isPullupGoal
+                ? typeof d.previousMaxReps === 'number'
+                  ? d.previousMaxReps
+                  : currentPullupMax
+                : typeof d.previousMaxReps === 'number'
+                  ? d.previousMaxReps
+                  : currentPushupMax,
             }
           : {}),
         exercises: validatedExercises,
@@ -380,7 +421,35 @@ export async function requestAIPlan(params: {
               },
             },
           }
-        : {}),
+        : isPullupGoal
+          ? {
+              adaptivePullup: {
+                version: 2 as const,
+                initialMaxReps: w.adaptivePullup?.initialMaxReps ?? currentPullupMax,
+                targetReps: targetPullupReps || w.adaptivePullup?.targetReps || 5,
+                minutesPerDay:
+                  w.adaptivePullup?.minutesPerDay ??
+                  (Number(params.assessment.minutesPerDay) || 20),
+                previousMaxReps: w.adaptivePullup?.previousMaxReps ?? currentPullupMax,
+                testStatus: 'pending' as const,
+                generatedAt: w.adaptivePullup?.generatedAt || new Date().toISOString(),
+                generatedBy: 'ai' as const,
+                adaptationSummary: w.adaptivePullup?.adaptationSummary,
+                equipment: w.adaptivePullup?.equipment ?? params.profile.equipment,
+                experience: w.adaptivePullup?.experience ?? params.profile.experience,
+                profileSnapshot: w.adaptivePullup?.profileSnapshot ?? {
+                  age: params.profile.age,
+                  ...(typeof params.profile.weightKg === 'number'
+                    ? { weightKg: params.profile.weightKg }
+                    : {}),
+                  ...(typeof params.profile.heightCm === 'number'
+                    ? { heightCm: params.profile.heightCm }
+                    : {}),
+                  ...(params.profile.gender ? { gender: params.profile.gender } : {}),
+                },
+              },
+            }
+          : {}),
       days: mappedDays,
     };
   });
@@ -391,13 +460,16 @@ export async function requestAIPlan(params: {
 
   const nowIso = new Date().toISOString();
   const targetFocusRaw = params.assessment.targetPerformance;
-  const targetLabel = isPushupGoal && targetPushupReps > 0
-    ? `${targetPushupReps} consecutive strict push-ups`
-    : typeof targetFocusRaw === 'string' && targetFocusRaw.trim().length > 0
-      ? goal.assessmentQuestions
-          .find((q) => q.id === 'targetPerformance')
-          ?.options?.find((o) => o.value === targetFocusRaw)?.label || targetFocusRaw.trim()
-      : undefined;
+  const targetLabel =
+    isPushupGoal && targetPushupReps > 0
+      ? `${targetPushupReps} consecutive strict push-ups`
+      : isPullupGoal && targetPullupReps > 0
+        ? `${targetPullupReps} consecutive strict pull-ups`
+        : typeof targetFocusRaw === 'string' && targetFocusRaw.trim().length > 0
+          ? goal.assessmentQuestions
+              .find((q) => q.id === 'targetPerformance')
+              ?.options?.find((o) => o.value === targetFocusRaw)?.label || targetFocusRaw.trim()
+          : undefined;
 
   const fallbackCaveat =
     isFunctionalSupport && functionalSupportGoalId
@@ -416,7 +488,7 @@ export async function requestAIPlan(params: {
     targetFocus: targetLabel,
     experienceLevel: params.profile.experience as ExperienceLevel,
     difficulty: resolvedDifficulty,
-    daysPerWeek: isPushupGoal
+    daysPerWeek: isAdaptiveWeeklyGoal
       ? 5
       : Number.isInteger(expectedDaysPerWeek) && expectedDaysPerWeek >= 2
         ? expectedDaysPerWeek
@@ -600,6 +672,192 @@ export async function requestPushupWeekAI(params: {
       generatedAt: data.week.adaptivePushup?.generatedAt || new Date().toISOString(),
       generatedBy: 'ai',
       adaptationSummary: data.week.adaptivePushup?.adaptationSummary,
+      weeklyAnalysis: params.previousWeekSummary.analysis,
+      equipment: params.profile.equipment,
+      experience: params.profile.experience,
+      profileSnapshot: {
+        age: params.profile.age,
+        ...(typeof params.profile.weightKg === 'number'
+          ? { weightKg: params.profile.weightKg }
+          : {}),
+        ...(typeof params.profile.heightCm === 'number'
+          ? { heightCm: params.profile.heightCm }
+          : {}),
+        ...(params.profile.gender ? { gender: params.profile.gender } : {}),
+      },
+    },
+    days,
+  };
+
+  return { week: validatedWeek, source: 'ai' };
+}
+
+export async function requestPullupWeekAI(params: {
+  weekNumber: 2 | 3 | 4;
+  startDate: string;
+  initialMaxReps: number;
+  previousMaxReps: number;
+  latestTestMaxReps: number | null;
+  testSkipped: boolean;
+  targetReps: number;
+  minutesPerDay: number;
+  profile: UserProfile;
+  previousWeekSummary: PullupPreviousWeekContextPayload;
+}): Promise<{ week: PlanWeek; source: 'ai' }> {
+  const exercisePool = resolveAvailableExercisesForPlan({
+    goalId: 'pullups',
+    selectedEquipment: params.profile.equipment,
+  });
+  const availableExercises = exercisePool.map((ex) => ({
+    id: ex.id,
+    name: ex.name,
+    equipment: ex.equipmentLabel,
+    requiredEquipment: ex.requiredEquipment || [],
+    difficulty: ex.difficulty,
+    category: ex.category || 'pull',
+    movementPattern: ex.movementPattern || 'vertical_pull',
+    prescriptionMode: ex.prescriptionMode || (ex.isTimeBased ? 'time' : 'reps'),
+    recommendedRestSeconds: ex.recommendedRestSeconds || 90,
+  }));
+
+  const controller = new AbortController();
+  const timeoutId = window.setTimeout(() => controller.abort(), 120_000);
+
+  let res: Response;
+  try {
+    res = await fetch('/api/ai/generate-pullup-week', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: controller.signal,
+      body: JSON.stringify({
+        weekNumber: params.weekNumber,
+        startDate: params.startDate,
+        initialMaxReps: params.initialMaxReps,
+        previousMaxReps: params.previousMaxReps,
+        latestTestMaxReps: params.latestTestMaxReps,
+        testSkipped: params.testSkipped,
+        targetReps: params.targetReps,
+        minutesPerDay: params.minutesPerDay,
+        profile: {
+          age: params.profile.age,
+          experience: params.profile.experience,
+          equipment: params.profile.equipment,
+          units: params.profile.units,
+          ...(typeof params.profile.weightKg === 'number'
+            ? { weightKg: params.profile.weightKg }
+            : {}),
+          ...(typeof params.profile.heightCm === 'number'
+            ? { heightCm: params.profile.heightCm }
+            : {}),
+          ...(params.profile.gender ? { gender: params.profile.gender } : {}),
+        },
+        previousWeekSummary: params.previousWeekSummary,
+        availableExercises,
+      }),
+    });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new Error(`Creating Pull-up Week ${params.weekNumber} took too long. Please try again.`);
+    }
+    throw new Error('Unable to reach the coaching server right now.');
+  } finally {
+    window.clearTimeout(timeoutId);
+  }
+
+  const data = (await res.json().catch(() => ({}))) as {
+    week?: RawPlanWeekPayload;
+    source?: string;
+    error?: string;
+  };
+
+  if (!res.ok || !data.week) {
+    throw new Error(data.error || `Could not generate Pull-up Week ${params.weekNumber}.`);
+  }
+  if (data.source !== 'ai') {
+    throw new Error('Could not verify AI coaching source for the next Pull-up week.');
+  }
+
+  const expectedProgramDays = getPullupProgramDaysForWeek(params.weekNumber);
+  if (!Array.isArray(data.week.days) || data.week.days.length !== expectedProgramDays.length) {
+    throw new Error(
+      `Pull-up Week ${params.weekNumber} returned ${Array.isArray(data.week.days) ? data.week.days.length : 0} days instead of ${expectedProgramDays.length}.`,
+    );
+  }
+
+  const validExerciseIds = new Set(availableExercises.map((e) => e.id));
+  const pullupApprovedSet = new Set<string>([...PULLUP_WARMUP_SET, ...PULLUP_MAIN_SET]);
+  const effectiveAbility =
+    typeof params.latestTestMaxReps === 'number' && Number.isFinite(params.latestTestMaxReps)
+      ? params.latestTestMaxReps
+      : params.previousMaxReps;
+
+  const days: PlanDay[] = data.week.days.map((d, di) => {
+    const expectedProgramDay = expectedProgramDays[di];
+    const isTestDay = di === PULLUP_WEEKLY_EVENT_OFFSETS.length - 1;
+    if (!Array.isArray(d.exercises) || d.exercises.length === 0) {
+      throw new Error(`Pull-up Week ${params.weekNumber}, session ${di + 1} has no exercises.`);
+    }
+    if (isTestDay && d.isWeeklyTest !== true) {
+      throw new Error(`Pull-up Week ${params.weekNumber} Sunday test day was missing test flag.`);
+    }
+    const validatedExercises = d.exercises.map((ex) => {
+      if (!validExerciseIds.has(ex.exerciseId) || !pullupApprovedSet.has(ex.exerciseId)) {
+        throw new Error(`Pull-up Week ${params.weekNumber} referenced an unapproved exercise.`);
+      }
+      if (
+        !isTestDay &&
+        effectiveAbility < PULLUP_ADVANCED_MIN_STRICT_REPS &&
+        PULLUP_ADVANCED_MAIN_SET.has(ex.exerciseId)
+      ) {
+        throw new Error(
+          `Pull-up Week ${params.weekNumber} included an advanced variation (${ex.exerciseId}) too early.`,
+        );
+      }
+      return {
+        exerciseId: ex.exerciseId,
+        sets: Math.min(6, Math.max(1, Number(ex.sets) || 3)),
+        reps: String(ex.reps || '3–5 reps'),
+        restSeconds: Math.min(240, Math.max(15, Number(ex.restSeconds) || 90)),
+        tempoNote: String(ex.tempoNote || 'Controlled strict tempo'),
+      };
+    });
+
+    return {
+      id: `w${params.weekNumber}-d${d.dayNumber || di + 1}-pullups`,
+      dayNumber: d.dayNumber || di + 1,
+      programDay: expectedProgramDay,
+      weekDay: d.weekDay,
+      scheduledDate: d.scheduledDate,
+      title: String(d.title || `Week ${params.weekNumber} Session ${di + 1}`),
+      sessionType: d.sessionType,
+      estimatedMinutes: Number(d.estimatedMinutes) || params.minutesPerDay || 20,
+      coachingNote: String(d.coachingNote || 'Focus on strict pulling control and full recovery.'),
+      ...(isTestDay
+        ? {
+            isWeeklyTest: true,
+            testTargetReps: params.targetReps, // Never lower user's original target!
+            previousMaxReps: effectiveAbility,
+          }
+        : {}),
+      exercises: validatedExercises,
+    };
+  });
+
+  const validatedWeek: PlanWeek = {
+    weekNumber: params.weekNumber,
+    focus: String(data.week.focus || `Week ${params.weekNumber}`),
+    progressionFocus: data.week.progressionFocus ? String(data.week.progressionFocus) : undefined,
+    recoveryGuidance: data.week.recoveryGuidance ? String(data.week.recoveryGuidance) : undefined,
+    adaptivePullup: {
+      version: 2,
+      initialMaxReps: params.initialMaxReps,
+      targetReps: params.targetReps,
+      minutesPerDay: params.minutesPerDay,
+      previousMaxReps: effectiveAbility,
+      testStatus: 'pending',
+      generatedAt: data.week.adaptivePullup?.generatedAt || new Date().toISOString(),
+      generatedBy: 'ai',
+      adaptationSummary: data.week.adaptivePullup?.adaptationSummary,
       weeklyAnalysis: params.previousWeekSummary.analysis,
       equipment: params.profile.equipment,
       experience: params.profile.experience,

@@ -318,7 +318,7 @@ export const AssessmentModal: React.FC<AssessmentModalProps> = ({
       const err = validateAssessmentField(f, raw);
       if (err) errs[f.id] = err;
     }
-    if (programKey === 'pushups' && !errs.currentMaxReps && !errs.targetReps) {
+    if ((programKey === 'pushups' || programKey === 'pullups') && !errs.currentMaxReps && !errs.targetReps) {
       const cur = Number(answers.currentMaxReps);
       const tgt = Number(answers.targetReps);
       if (Number.isFinite(cur) && Number.isFinite(tgt) && tgt < cur) {
@@ -371,7 +371,7 @@ export const AssessmentModal: React.FC<AssessmentModalProps> = ({
         const err = validateAssessmentField(f, raw);
         if (err) errs[f.id] = err;
       }
-      if (programKey === 'pushups' && !errs.currentMaxReps && !errs.targetReps) {
+      if ((programKey === 'pushups' || programKey === 'pullups') && !errs.currentMaxReps && !errs.targetReps) {
         const cur = Number(answers.currentMaxReps);
         const tgt = Number(answers.targetReps);
         if (Number.isFinite(cur) && Number.isFinite(tgt) && tgt < cur) {
@@ -396,7 +396,7 @@ export const AssessmentModal: React.FC<AssessmentModalProps> = ({
           ? profile.age
           : 25;
 
-      // For Push-ups, derive training intensity automatically from actual starting ability & profile (no extra question)
+      // For Push-ups & Pull-ups, derive training intensity automatically from actual starting ability & profile (no extra question)
       const effectiveDifficulty: ProgramDifficulty =
         programKey === 'pushups'
           ? (() => {
@@ -405,7 +405,14 @@ export const AssessmentModal: React.FC<AssessmentModalProps> = ({
               if (cur >= 20) return 'challenging';
               return 'normal';
             })()
-          : difficulty;
+          : programKey === 'pullups'
+            ? (() => {
+                const cur = Number(answers.currentMaxReps || 0);
+                if (cur <= 3) return 'beginner';
+                if (cur >= 8) return 'challenging';
+                return 'normal';
+              })()
+            : difficulty;
 
       const assessmentPayload = buildAssessmentAnswersPayload(
         flow,
@@ -637,12 +644,12 @@ export const AssessmentModal: React.FC<AssessmentModalProps> = ({
                 <div className="px-4 py-2.5 flex items-baseline justify-between gap-3 text-xs sm:text-sm">
                   <span className="text-[var(--kc-ink-muted)]">Duration</span>
                   <span className="font-medium text-[var(--kc-ink)] tabular-nums">
-                    {programKey === 'pushups'
+                    {programKey === 'pushups' || programKey === 'pullups'
                       ? '30 Days / 4 Weeks'
                       : `${durationMonths} ${durationMonths === 1 ? 'Month' : 'Months'}`}
                   </span>
                 </div>
-                {programKey !== 'pushups' && (
+                {programKey !== 'pushups' && programKey !== 'pullups' && (
                   <div className="px-4 py-2.5 flex items-baseline justify-between gap-3 text-xs sm:text-sm">
                     <span className="text-[var(--kc-ink-muted)]">Intensity</span>
                     <span className="font-medium text-[var(--kc-ink)] capitalize">{difficulty}</span>
@@ -695,7 +702,7 @@ export const AssessmentModal: React.FC<AssessmentModalProps> = ({
                 </p>
               )}
 
-              {programKey === 'pushups' && (
+              {(programKey === 'pushups' || programKey === 'pullups') && (
                 <div className="rounded-2xl bg-gradient-to-br from-[#101B3D] to-[#087F73] text-white p-4 space-y-1.5 shadow-sm">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-[11px] font-bold uppercase tracking-[0.12em] text-[#FFB39F]">
@@ -1193,18 +1200,26 @@ export const AssessmentModal: React.FC<AssessmentModalProps> = ({
 
               <div className="space-y-1">
                 <h3 className="font-display text-xl font-bold text-[var(--kc-ink)]">
-                  {programKey === 'pushups' ? 'Ready to build your 30-day plan' : 'Review your answers'}
+                  {programKey === 'pushups' || programKey === 'pullups'
+                    ? 'Ready to build your 30-day plan'
+                    : 'Review your answers'}
                 </h3>
                 <p className="text-sm text-[var(--kc-ink-muted)] leading-relaxed">
                   {programKey === 'pushups'
                     ? 'Tap any row to edit before creating your 30 Days / 4 Weeks Push-ups programme.'
-                    : `Tap any row to adjust before creating your ${durationMonths}-month ${flow.shortTitle} programme.`}
+                    : programKey === 'pullups'
+                      ? 'Tap any row to edit before creating your 30 Days / 4 Weeks Pull-ups programme.'
+                      : `Tap any row to adjust before creating your ${durationMonths}-month ${flow.shortTitle} programme.`}
                 </p>
               </div>
 
-              {programKey === 'pushups' && (
+              {(programKey === 'pushups' || programKey === 'pullups') && (
                 <div
-                  data-testid="pushup-fixed-duration-banner"
+                  data-testid={
+                    programKey === 'pullups'
+                      ? 'pullup-fixed-duration-banner'
+                      : 'pushup-fixed-duration-banner'
+                  }
                   className="rounded-2xl bg-gradient-to-br from-[#101B3D] to-[#087F73] text-white p-4 space-y-1.5 shadow-sm"
                 >
                   <div className="flex items-center justify-between gap-2">
@@ -1214,7 +1229,8 @@ export const AssessmentModal: React.FC<AssessmentModalProps> = ({
                     <span className="text-xs font-bold tabular-nums">30 Days / 4 Weeks</span>
                   </div>
                   <p className="text-xs text-white/85 leading-relaxed">
-                    Week 1 generates first (4 workouts, Tue &amp; Fri rest, Sunday max test). Weeks 2–4 adapt weekly using your real performance and test results. Profile used automatically: {profile.age} yrs
+                    Week 1 generates first (4 workouts, Tue &amp; Fri rest, Sunday max{' '}
+                    {programKey === 'pullups' ? 'strict pull-up' : ''} test). Weeks 2–4 adapt weekly using your real performance and test results. Profile used automatically: {profile.age} yrs
                     {typeof profile.heightCm === 'number' ? ` · ${profile.heightCm} cm` : ''}
                     {typeof profile.weightKg === 'number' ? ` · ${profile.weightKg} kg` : ''}
                     {profile.gender && profile.gender !== 'prefer_not_to_say'
@@ -1225,7 +1241,7 @@ export const AssessmentModal: React.FC<AssessmentModalProps> = ({
                 </div>
               )}
 
-              {programKey !== 'pushups' && (
+              {programKey !== 'pushups' && programKey !== 'pullups' && (
                 <div className="space-y-2">
                   <p className="text-sm font-semibold text-[var(--kc-ink)]">Training intensity</p>
                   <div
@@ -1265,7 +1281,7 @@ export const AssessmentModal: React.FC<AssessmentModalProps> = ({
               )}
 
               <div className="border-t border-b border-[var(--kc-border)] divide-y divide-[var(--kc-border)]">
-                {programKey === 'pushups' ? (
+                {programKey === 'pushups' || programKey === 'pullups' ? (
                   <div className="w-full py-3.5 flex items-baseline justify-between gap-3 text-left text-xs sm:text-sm">
                     <span className="text-[var(--kc-ink-muted)] shrink-0">Programme duration</span>
                     <span className="font-semibold text-[var(--kc-ink)] tabular-nums">

@@ -26,7 +26,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { getExerciseById } from '../data/exercises';
-import { requestAIAdaptation, requestPushupWeekAI } from '../lib/api';
+import { requestAIAdaptation, requestPullupWeekAI, requestPushupWeekAI } from '../lib/api';
 import { sanitizeDocId } from '../lib/syncEngine';
 import {
   canLaunchPlanDay,
@@ -42,9 +42,17 @@ import {
   PUSHUP_TOTAL_WEEKS,
   summarizePreviousWeekForAI,
 } from '../lib/pushupWeekly';
-import { buildLocalAdaptation, buildPushupWeekLocal } from '../utils/planGenerator';
+import {
+  getPullupFinalSummary,
+  getPullupInitialMax,
+  getPullupOriginalTarget,
+  PULLUP_TOTAL_WEEKS,
+  summarizePreviousPullupWeekForAI,
+} from '../lib/pullupWeekly';
+import { buildLocalAdaptation, buildPullupWeekLocal, buildPushupWeekLocal } from '../utils/planGenerator';
 import { ExerciseDemoPlayer } from '../components/ExerciseDemoPlayer';
 import { PushupWorkoutPlayer } from '../components/PushupWorkoutPlayer';
+import { PullupWorkoutPlayer } from '../components/PullupWorkoutPlayer';
 import {
   computeWorkoutBestByMetric,
   computeWorkoutBestRepsOnly,
@@ -176,6 +184,11 @@ export const WorkoutScreen: React.FC<WorkoutScreenProps> = (props) => {
   if (isPushupOnlyGoal) {
     return <PushupWorkoutPlayer {...props} />;
   }
+  const isPullupOnlyGoal =
+    props.plan.goalId === 'pullups' && !/full\s*body/i.test(props.plan.goalTitle);
+  if (isPullupOnlyGoal) {
+    return <PullupWorkoutPlayer {...props} />;
+  }
   return <LegacyWorkoutScreen {...props} />;
 };
 
@@ -204,13 +217,19 @@ const LegacyWorkoutScreen: React.FC<WorkoutScreenProps> = ({
   } = useApp();
   const { settings: appSettings, updateSettings: updateAppSettings } = useAppSettings();
   const isSundayPushupTest = Boolean(day.isWeeklyTest);
+  const isPullupOnlyPlan =
+    plan.goalId === 'pullups' && !/full\s*body/i.test(plan.goalTitle);
   const livePlan = plans.find((p) => p.id === plan.id) || plan;
+  const initialPushupMax = isPullupOnlyPlan
+    ? getPullupInitialMax(livePlan)
+    : getPushupInitialMax(livePlan);
   const previousTestBaseline =
     typeof day.previousMaxReps === 'number'
       ? day.previousMaxReps
-      : getPushupInitialMax(livePlan);
-  const originalPushupTarget = getPushupOriginalTarget(livePlan);
-  const initialPushupMax = getPushupInitialMax(livePlan);
+      : initialPushupMax;
+  const originalPushupTarget = isPullupOnlyPlan
+    ? getPullupOriginalTarget(livePlan)
+    : getPushupOriginalTarget(livePlan);
 
   const [adaptationDecision, setAdaptationDecision] = useState<'pending' | 'accepted' | 'declined'>('pending');
   const [decisionBusy, setDecisionBusy] = useState(false);
@@ -386,13 +405,16 @@ const LegacyWorkoutScreen: React.FC<WorkoutScreenProps> = ({
     if (testCountdown <= 0) return;
     playPrepTick(testCountdown === 1, soundEnabledRef.current);
     if (testCountdown === 1) {
-      speakCoachingCue('Go! Strict form push-ups.', voiceOptsRef.current);
+      speakCoachingCue(
+        isPullupOnlyPlan ? 'Go! Strict form pull-ups.' : 'Go! Strict form push-ups.',
+        voiceOptsRef.current,
+      );
     }
     const id = window.setTimeout(() => {
       setTestCountdown((prev) => Math.max(0, prev - 1));
     }, 1000);
     return () => window.clearTimeout(id);
-  }, [testCountdown]);
+  }, [isPullupOnlyPlan, testCountdown]);
   const [setErrors, setSetErrors] = useState<Record<string, string>>({});
   const [showMoreGuidance, setShowMoreGuidance] = useState(false);
   const [finishGuard, setFinishGuard] = useState<FinishGuardState>(null);
@@ -1503,8 +1525,13 @@ const LegacyWorkoutScreen: React.FC<WorkoutScreenProps> = ({
           const deltaVsInitial = savedTestMaxReps - initialPushupMax;
           const nextWeekNum = weekNumber + 1;
           const hasNextWeek = livePlan.weeks.some((w) => w.weekNumber === nextWeekNum);
-          const isFinalWeek = weekNumber >= PUSHUP_TOTAL_WEEKS;
-          const finalSummary = isFinalWeek ? getPushupFinalSummary(livePlan) : null;
+          const isFinalWeek =
+            weekNumber >= (isPullupOnlyPlan ? PULLUP_TOTAL_WEEKS : PUSHUP_TOTAL_WEEKS);
+          const finalSummary = isFinalWeek
+            ? isPullupOnlyPlan
+              ? getPullupFinalSummary(livePlan)
+              : getPushupFinalSummary(livePlan)
+            : null;
 
           const handleGenerateNextWeek = async () => {
             if (genNextWeekBusy || isFinalWeek || hasNextWeek) return;
@@ -1512,14 +1539,25 @@ const LegacyWorkoutScreen: React.FC<WorkoutScreenProps> = ({
             setGenNextWeekError(null);
             try {
               const targetWeekNum = nextWeekNum as 2 | 3 | 4;
-              const prevSummary = summarizePreviousWeekForAI(
-                livePlan,
-                workouts,
-                weekNumber,
-                savedTestMaxReps,
-                previousTestBaseline,
-              );
-              const w1Meta = livePlan.weeks.find((w) => w.weekNumber === 1)?.adaptivePushup;
+              const prevSummary = isPullupOnlyPlan
+                ? summarizePreviousPullupWeekForAI(
+                    livePlan,
+                    workouts,
+                    weekNumber,
+                    savedTestMaxReps,
+                    previousTestBaseline,
+                  )
+                : summarizePreviousWeekForAI(
+                    livePlan,
+                    workouts,
+                    weekNumber,
+                    savedTestMaxReps,
+                    previousTestBaseline,
+                  );
+              const w1Week = livePlan.weeks.find((w) => w.weekNumber === 1);
+              const w1Meta = isPullupOnlyPlan
+                ? w1Week?.adaptivePullup
+                : w1Week?.adaptivePushup;
               const minutesPerDay = w1Meta?.minutesPerDay || 20;
               let nextWeek;
               let genSource: 'ai' | 'local_engine' = 'local_engine';
@@ -1527,39 +1565,70 @@ const LegacyWorkoutScreen: React.FC<WorkoutScreenProps> = ({
               const resolvedStartDate =
                 livePlan.startDate || livePlan.createdAt.slice(0, 10) || new Date().toISOString().slice(0, 10);
               const buildLocalFallback = () =>
-                buildPushupWeekLocal({
-                  weekNumber: targetWeekNum,
-                  startDate: resolvedStartDate,
-                  initialMaxReps: initialPushupMax,
-                  previousMaxReps: previousTestBaseline,
-                  latestTestMaxReps: savedTestMaxReps,
-                  testSkipped: false,
-                  targetReps: originalPushupTarget,
-                  minutesPerDay,
-                  experience: profile.experience,
-                  equipment: profile.equipment,
-                  age: profile.age,
-                  heightCm: profile.heightCm,
-                  weightKg: profile.weightKg,
-                  gender: profile.gender,
-                  previousWeekAnalysis: prevSummary.analysis,
-                });
+                isPullupOnlyPlan
+                  ? buildPullupWeekLocal({
+                      weekNumber: targetWeekNum,
+                      startDate: resolvedStartDate,
+                      initialMaxReps: initialPushupMax,
+                      previousMaxReps: previousTestBaseline,
+                      latestTestMaxReps: savedTestMaxReps,
+                      testSkipped: false,
+                      targetReps: originalPushupTarget,
+                      minutesPerDay,
+                      experience: profile.experience,
+                      equipment: profile.equipment,
+                      age: profile.age,
+                      heightCm: profile.heightCm,
+                      weightKg: profile.weightKg,
+                      gender: profile.gender,
+                      previousWeekAnalysis: prevSummary.analysis,
+                    })
+                  : buildPushupWeekLocal({
+                      weekNumber: targetWeekNum,
+                      startDate: resolvedStartDate,
+                      initialMaxReps: initialPushupMax,
+                      previousMaxReps: previousTestBaseline,
+                      latestTestMaxReps: savedTestMaxReps,
+                      testSkipped: false,
+                      targetReps: originalPushupTarget,
+                      minutesPerDay,
+                      experience: profile.experience,
+                      equipment: profile.equipment,
+                      age: profile.age,
+                      heightCm: profile.heightCm,
+                      weightKg: profile.weightKg,
+                      gender: profile.gender,
+                      previousWeekAnalysis: prevSummary.analysis,
+                    });
 
               const isOffline = typeof navigator !== 'undefined' && !navigator.onLine;
               if (!isOffline) {
                 try {
-                  const aiRes = await requestPushupWeekAI({
-                    weekNumber: targetWeekNum,
-                    startDate: resolvedStartDate,
-                    initialMaxReps: initialPushupMax,
-                    previousMaxReps: previousTestBaseline,
-                    latestTestMaxReps: savedTestMaxReps,
-                    testSkipped: false,
-                    targetReps: originalPushupTarget,
-                    minutesPerDay,
-                    profile,
-                    previousWeekSummary: prevSummary,
-                  });
+                  const aiRes = isPullupOnlyPlan
+                    ? await requestPullupWeekAI({
+                        weekNumber: targetWeekNum,
+                        startDate: resolvedStartDate,
+                        initialMaxReps: initialPushupMax,
+                        previousMaxReps: previousTestBaseline,
+                        latestTestMaxReps: savedTestMaxReps,
+                        testSkipped: false,
+                        targetReps: originalPushupTarget,
+                        minutesPerDay,
+                        profile,
+                        previousWeekSummary: prevSummary,
+                      })
+                    : await requestPushupWeekAI({
+                        weekNumber: targetWeekNum,
+                        startDate: resolvedStartDate,
+                        initialMaxReps: initialPushupMax,
+                        previousMaxReps: previousTestBaseline,
+                        latestTestMaxReps: savedTestMaxReps,
+                        testSkipped: false,
+                        targetReps: originalPushupTarget,
+                        minutesPerDay,
+                        profile,
+                        previousWeekSummary: prevSummary,
+                      });
                   nextWeek = aiRes.week;
                   genSource = 'ai';
                 } catch {
@@ -1600,7 +1669,7 @@ const LegacyWorkoutScreen: React.FC<WorkoutScreenProps> = ({
                     Week {weekNumber} Max Test Saved
                   </p>
                   <h2 className="font-display text-2xl font-extrabold tabular-nums mt-0.5">
-                    {savedTestMaxReps} Strict Push-ups
+                    {savedTestMaxReps} Strict {isPullupOnlyPlan ? 'Pull-ups' : 'Push-ups'}
                   </h2>
                 </div>
                 <Trophy className="w-7 h-7 text-[#FFB39F] shrink-0" aria-hidden="true" />
@@ -1624,7 +1693,7 @@ const LegacyWorkoutScreen: React.FC<WorkoutScreenProps> = ({
               </div>
 
               <p className="text-xs text-white/85 leading-relaxed">
-                Compared with your starting baseline of <strong className="text-white">{initialPushupMax}</strong> reps ({deltaVsInitial >= 0 ? `+${deltaVsInitial}` : `${deltaVsInitial}`} reps). Your original target of <strong className="text-white">{originalPushupTarget} strict push-ups</strong> stays unchanged.
+                Compared with your starting baseline of <strong className="text-white">{initialPushupMax}</strong> reps ({deltaVsInitial >= 0 ? `+${deltaVsInitial}` : `${deltaVsInitial}`} reps). Your original target of <strong className="text-white">{originalPushupTarget} strict {isPullupOnlyPlan ? 'pull-ups' : 'push-ups'}</strong> stays unchanged.
               </p>
 
               {isFinalWeek && finalSummary ? (
@@ -1745,7 +1814,7 @@ const LegacyWorkoutScreen: React.FC<WorkoutScreenProps> = ({
           {firstEx && (
             <div className="max-w-lg mx-auto">
               <ExerciseDemoPlayer
-                visualKey={firstCatalog?.visualKey || 'img_pushup'}
+                visualKey={firstCatalog?.visualKey || (isPullupOnlyPlan ? 'img_pullup' : 'img_pushup')}
                 exerciseId={firstEx.exerciseId}
                 alt={firstCatalog?.name || firstEx.exerciseId}
                 aspectClass="aspect-[4/3] sm:aspect-[16/10]"
@@ -2561,7 +2630,7 @@ const LegacyWorkoutScreen: React.FC<WorkoutScreenProps> = ({
               {testCountdown > 0 ? (
                 <div className="py-4 text-center space-y-1">
                   <p className="text-[11px] uppercase tracking-[0.14em] text-[#FFB39F] font-bold">
-                    Get into strict plank
+                    {isPullupOnlyPlan ? 'Grip the bar — dead hang ready' : 'Get into strict plank'}
                   </p>
                   <p className="font-mono text-6xl font-extrabold tabular-nums">
                     {testCountdown}
@@ -2585,7 +2654,11 @@ const LegacyWorkoutScreen: React.FC<WorkoutScreenProps> = ({
                         max={200}
                         inputMode="numeric"
                         data-testid="sunday-max-reps-input"
-                        aria-label="Consecutive strict push-ups achieved"
+                        aria-label={
+                          isPullupOnlyPlan
+                            ? 'Consecutive strict pull-ups achieved'
+                            : 'Consecutive strict push-ups achieved'
+                        }
                         value={testMaxInput}
                         onChange={(e) => {
                           const v = Math.max(0, Math.min(200, Math.round(Number(e.target.value) || 0)));
@@ -2624,7 +2697,9 @@ const LegacyWorkoutScreen: React.FC<WorkoutScreenProps> = ({
                       className="mt-0.5 w-4 h-4 accent-[#FF795B]"
                     />
                     <span>
-                      I counted only consecutive, full-range strict push-ups with a straight body line.
+                      {isPullupOnlyPlan
+                        ? 'I counted only consecutive, full-range strict pull-ups from dead hang to chin over bar.'
+                        : 'I counted only consecutive, full-range strict push-ups with a straight body line.'}
                     </span>
                   </label>
 

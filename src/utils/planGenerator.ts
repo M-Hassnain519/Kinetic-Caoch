@@ -17,6 +17,12 @@ import {
   getPushupProgramDaysForWeek,
   isPushupWarmupDisplayItem,
 } from '../lib/pushupWeekly';
+import {
+  getPullupDateForProgramDay,
+  getPullupProgramDaysForWeek,
+  isPullupWarmupDisplayItem,
+  PULLUP_ADVANCED_MIN_STRICT_REPS,
+} from '../lib/pullupWeekly';
 import type {
   AdaptationResult,
   ExperienceLevel,
@@ -544,6 +550,672 @@ function buildPushup30DayLocalPlan(input: LocalPlanInput): TrainingPlan {
   };
 }
 
+export interface PullupWeekLocalInput {
+  weekNumber: 1 | 2 | 3 | 4;
+  startDate: string;
+  initialMaxReps: number;
+  previousMaxReps: number;
+  latestTestMaxReps: number | null;
+  testSkipped?: boolean;
+  targetReps: number;
+  minutesPerDay: number;
+  experience: ExperienceLevel;
+  equipment?: string[];
+  age?: number;
+  heightCm?: number;
+  weightKg?: number;
+  gender?: GenderOption | string;
+  previousWeekAnalysis?: {
+    completedWorkouts: number;
+    plannedWorkouts: number;
+    skippedExercises: number;
+    avgRpe?: number;
+    painReported: boolean;
+    fatigueReported?: boolean;
+    repDeltaVsPrevious?: number | null;
+  };
+}
+
+/**
+ * Generates ONE 7-day adaptive Pull-up cycle:
+ *  - Mon (offset 1): Normal Workout 1 (Control & Scapular Pull Strength)
+ *  - Tue (offset 2): REAL Rest Day (not included in days array)
+ *  - Wed (offset 3): Normal Workout 2 (Volume & Eccentric Build)
+ *  - Thu (offset 4): Normal Workout 3 (Isometric & Pause Strength)
+ *  - Fri (offset 5): REAL Rest Day (not included in days array)
+ *  - Sat (offset 6): Normal Workout 4 (Strict Technique / Power for advanced)
+ *  - Sun (offset 7): Warm-up + ONE Maximum Strict Pull-up Test
+ *
+ * Uses ONLY the 9 approved Pull-up v2 exercises (3 warm-ups + 6 main).
+ * Zero legacy exercises (doorway-towel-row, scapular-pullup, inverted-row,
+ * band-assisted-pullup, chin-up) are ever inserted into v2 Pull-up plans.
+ * `explosive-pullup` is STRICTLY gated to advanced users (effectiveMax >= 8 strict reps).
+ * Never fabricates test results and never lowers the user's original targetReps.
+ */
+export function buildPullupWeekLocal(input: PullupWeekLocalInput): PlanWeek {
+  const { weekNumber, startDate } = input;
+  const selectedEquipment =
+    Array.isArray(input.equipment) && input.equipment.length > 0 ? input.equipment : ['none'];
+  const hasBarDeclared = selectedEquipment.some((eq) =>
+    ['pullup_bar', 'low_bar_rings', 'gym'].includes(String(eq).toLowerCase()),
+  );
+
+  const initialMax = Math.max(0, Math.round(input.initialMaxReps));
+  const previousMax = Math.max(0, Math.round(input.previousMaxReps));
+  const effectiveMax =
+    typeof input.latestTestMaxReps === 'number' && Number.isFinite(input.latestTestMaxReps)
+      ? Math.max(0, Math.round(input.latestTestMaxReps))
+      : previousMax;
+  const targetReps = Math.max(Math.max(1, initialMax), Math.round(input.targetReps));
+  const minutesPerDay = Math.min(90, Math.max(10, Math.round(input.minutesPerDay || 20)));
+  const age = Number(input.age ?? 28);
+  const weightKg = Number(input.weightKg ?? 0);
+
+  // Tendon & bodyweight recovery buffer (never BMI alone)
+  const recoveryBufferSec = (age >= 40 ? 15 : 0) + (weightKg >= 90 ? 15 : 0);
+
+  const analysis = input.previousWeekAnalysis;
+  const needsDeload = Boolean(
+    analysis &&
+      (analysis.painReported ||
+        (typeof analysis.avgRpe === 'number' && analysis.avgRpe >= 8.5) ||
+        analysis.completedWorkouts < Math.ceil(analysis.plannedWorkouts * 0.5) ||
+        (typeof analysis.repDeltaVsPrevious === 'number' && analysis.repDeltaVsPrevious < 0)),
+  );
+  const strongProgress = Boolean(
+    !needsDeload &&
+      !input.testSkipped &&
+      analysis &&
+      analysis.completedWorkouts >= 3 &&
+      ((typeof analysis.repDeltaVsPrevious === 'number' && analysis.repDeltaVsPrevious > 0) ||
+        (typeof analysis.avgRpe === 'number' && analysis.avgRpe <= 7)),
+  );
+
+  // Ability tiers based strictly on REAL demonstrated consecutive strict pull-ups
+  const isZeroStrict = effectiveMax === 0;
+  const isBeginner = effectiveMax <= 3;
+  const isAdvanced = effectiveMax >= PULLUP_ADVANCED_MIN_STRICT_REPS && !needsDeload;
+  const volumeScale = needsDeload ? 0.78 : strongProgress ? 1.08 : 1.0;
+
+  const baseWarmups = (isTestDay: boolean): PlanExercise[] => {
+    const drills: PlanExercise[] = [
+      {
+        exerciseId: 'arm-swings',
+        sets: 1,
+        reps: '30 sec',
+        restSeconds: 15,
+        tempoNote: 'Smooth overhead sweeps, keep ribs down and shoulders relaxed',
+      },
+      {
+        exerciseId: 'shoulder-shrugs',
+        sets: 1,
+        reps: isTestDay ? '8–10 easy reps' : '10–12 reps',
+        restSeconds: 20,
+        tempoNote: '1s gentle top hold, slow shoulder depression away from ears',
+      },
+    ];
+    if (isTestDay || minutesPerDay >= 15) {
+      drills.push({
+        exerciseId: 'short-dead-hang',
+        sets: 1,
+        reps: isZeroStrict ? '8–10 sec' : '10–15 sec',
+        restSeconds: isTestDay ? 45 : 30,
+        tempoNote: isTestDay
+          ? 'Light warm-up hang only — stay completely fresh for your max strict test'
+          : 'Submaximal warm-up hang (strictly warm-up only)',
+      });
+    }
+    return drills;
+  };
+
+  const formatRange = (low: number, high: number, suffix = 'reps') => {
+    const lo = Math.max(1, Math.round(low));
+    const hi = Math.max(lo, Math.round(high));
+    return lo === hi ? `${lo} clean ${suffix}` : `${lo}–${hi} ${suffix}`;
+  };
+
+  const hangSec = (base: number) => {
+    const scaled = Math.round((base * volumeScale) / 5) * 5;
+    return Math.min(60, Math.max(10, scaled));
+  };
+
+  const makeNormalWorkoutMain = (workoutIdx: number): PlanExercise[] => {
+    const restBase =
+      (isZeroStrict ? 105 : isBeginner ? 95 : isAdvanced ? 115 : 100) +
+      recoveryBufferSec +
+      (needsDeload ? 15 : 0);
+    const list: PlanExercise[] = [];
+    const maxMain = minutesPerDay <= 15 ? 2 : 3;
+
+    if (isZeroStrict) {
+      // Zero strict pull-ups yet: build grip, top isometric control, and slow eccentrics.
+      // STRICTLY NO strict-pullup rep grinding and NO explosive-pullup!
+      const negTempo = needsDeload ? '3s controlled lower' : '4s controlled lower';
+      const negSets = needsDeload ? 2 : workoutIdx === 1 ? 3 : 2;
+      const topHoldSec = hangSec(8 + (weekNumber - 1) * 2);
+      const deadHangSec = hangSec(18 + (weekNumber - 1) * 5);
+
+      if (workoutIdx === 0) {
+        list.push(
+          {
+            exerciseId: 'negative-pullup',
+            sets: negSets,
+            reps: `${needsDeload ? '2' : '2–3'} reps (${negTempo})`,
+            restSeconds: restBase,
+            tempoNote: 'Step chin over bar, lower smoothly all the way to straight arms',
+          },
+          {
+            exerciseId: 'dead-hang',
+            sets: needsDeload ? 2 : 3,
+            reps: `${deadHangSec} sec`,
+            restSeconds: 75 + recoveryBufferSec,
+            tempoNote: 'Active shoulders, calm breathing, stop before grip fails',
+          },
+        );
+      } else if (workoutIdx === 1) {
+        list.push(
+          {
+            exerciseId: 'top-hold-pullup',
+            sets: needsDeload ? 2 : 3,
+            reps: `${topHoldSec}–${topHoldSec + 4} sec`,
+            restSeconds: restBase,
+            tempoNote: 'Chin steady above bar, elbows tucked, step down gently',
+          },
+          {
+            exerciseId: 'negative-pullup',
+            sets: negSets,
+            reps: `${needsDeload ? '2' : '3'} reps (${negTempo})`,
+            restSeconds: restBase + 10,
+            tempoNote: 'Keep lowering speed even through the middle and bottom',
+          },
+          {
+            exerciseId: 'dead-hang',
+            sets: 2,
+            reps: `${deadHangSec} sec`,
+            restSeconds: 75 + recoveryBufferSec,
+            tempoNote: 'Build comfortable grip endurance with fresh shoulders',
+          },
+        );
+      } else if (workoutIdx === 2) {
+        if (weekNumber >= 3 && !needsDeload) {
+          list.push({
+            exerciseId: 'pause-negatives',
+            sets: 2,
+            reps: '2 reps (2s mid pause)',
+            restSeconds: restBase + 15,
+            tempoNote: 'Hold 2s at top, pause 2s at 90° bend, lower smoothly',
+          });
+        } else {
+          list.push({
+            exerciseId: 'top-hold-pullup',
+            sets: needsDeload ? 2 : 3,
+            reps: `${topHoldSec} sec`,
+            restSeconds: restBase,
+            tempoNote: 'Keep chest tall toward the bar without neck strain',
+          });
+        }
+        list.push({
+          exerciseId: 'dead-hang',
+          sets: needsDeload ? 2 : 3,
+          reps: `${deadHangSec + 5} sec`,
+          restSeconds: 75 + recoveryBufferSec,
+          tempoNote: 'Firm full-hand grip and relaxed steady breathing',
+        });
+      } else {
+        list.push(
+          {
+            exerciseId: 'negative-pullup',
+            sets: 2,
+            reps: `2–3 reps (${negTempo})`,
+            restSeconds: restBase,
+            tempoNote: 'Crisp final negatives before Sunday’s first-rep check',
+          },
+          {
+            exerciseId: 'top-hold-pullup',
+            sets: 2,
+            reps: `${topHoldSec} sec`,
+            restSeconds: 90 + recoveryBufferSec,
+            tempoNote: 'Stay fresh — never push holds to failure before Sunday test',
+          },
+        );
+      }
+      return list.slice(0, maxMain);
+    }
+
+    if (isBeginner) {
+      // 1–3 strict pull-ups: submaximal strict singles/doubles + eccentrics/isometrics.
+      // STRICTLY NO explosive-pullup!
+      const strictLow = Math.max(1, Math.min(2, Math.round(effectiveMax * 0.6)));
+      const strictHigh = Math.max(strictLow, Math.min(effectiveMax, strictLow + (strongProgress ? 1 : 0)));
+      const strictSets = needsDeload ? 2 : workoutIdx === 1 ? 4 : 3;
+      const topHoldSec = hangSec(12 + (weekNumber - 1) * 3);
+      const deadHangSec = hangSec(25 + (weekNumber - 1) * 5);
+
+      if (workoutIdx === 0) {
+        list.push(
+          {
+            exerciseId: 'strict-pullup',
+            sets: strictSets,
+            reps: formatRange(strictLow, strictHigh),
+            restSeconds: restBase,
+            tempoNote: 'Full dead hang to chin over bar, stop before form breaks',
+          },
+          {
+            exerciseId: 'negative-pullup',
+            sets: needsDeload ? 2 : 3,
+            reps: `${needsDeload ? '2' : '2–3'} reps (4s lower)`,
+            restSeconds: restBase + 10,
+            tempoNote: 'Control every inch downward — no dropping at the bottom',
+          },
+        );
+      } else if (workoutIdx === 1) {
+        list.push(
+          {
+            exerciseId: 'strict-pullup',
+            sets: strictSets,
+            reps: formatRange(strictLow, strictHigh),
+            restSeconds: restBase,
+            tempoNote: 'Clean quality reps with 1 rep in reserve each set',
+          },
+          {
+            exerciseId: 'top-hold-pullup',
+            sets: needsDeload ? 2 : 3,
+            reps: `${topHoldSec}–${topHoldSec + 4} sec`,
+            restSeconds: 90 + recoveryBufferSec,
+            tempoNote: 'Chin steady above bar, shoulders depressed down',
+          },
+          {
+            exerciseId: 'dead-hang',
+            sets: 2,
+            reps: `${deadHangSec} sec`,
+            restSeconds: 75 + recoveryBufferSec,
+            tempoNote: 'Quiet legs, steady breathing, firm thumb-wrap grip',
+          },
+        );
+      } else if (workoutIdx === 2) {
+        list.push(
+          {
+            exerciseId: 'pause-negatives',
+            sets: needsDeload ? 2 : 3,
+            reps: `${needsDeload ? '2' : '2–3'} reps (2s pauses)`,
+            restSeconds: restBase + 15,
+            tempoNote: 'Pause 2s at top and 2s halfway down with crisp tension',
+          },
+          {
+            exerciseId: 'dead-hang',
+            sets: 2,
+            reps: `${deadHangSec} sec`,
+            restSeconds: 75 + recoveryBufferSec,
+            tempoNote: 'Restore shoulder space and strengthen forearm grip',
+          },
+        );
+      } else {
+        list.push(
+          {
+            exerciseId: 'strict-pullup',
+            sets: needsDeload ? 2 : 3,
+            reps: formatRange(strictLow, strictHigh),
+            restSeconds: restBase,
+            tempoNote: 'Crisp technical reps to stay primed for Sunday’s max test',
+          },
+          {
+            exerciseId: 'top-hold-pullup',
+            sets: 2,
+            reps: `${Math.max(10, topHoldSec - 2)} sec`,
+            restSeconds: 90 + recoveryBufferSec,
+            tempoNote: 'Quality tension only — zero burnout sets before testing',
+          },
+        );
+      }
+      return list.slice(0, maxMain);
+    }
+
+    // Intermediate (4–7 strict reps) & Advanced (>= 8 strict reps)
+    const workRatio = needsDeload ? 0.52 : isAdvanced ? 0.62 : 0.58;
+    const rawStrict = Math.max(2, Math.round(effectiveMax * workRatio * volumeScale));
+    const strictLow = Math.min(Math.max(2, effectiveMax - 1), rawStrict + (workoutIdx === 1 ? 1 : 0));
+    const strictHigh = Math.min(effectiveMax, strictLow + (effectiveMax >= 6 ? 1 : 0));
+    const strictSets = needsDeload ? 2 : workoutIdx === 1 ? 4 : 3;
+    const topHoldSec = hangSec(15 + (weekNumber - 1) * 3 + (isAdvanced ? 5 : 0));
+    const deadHangSec = hangSec(30 + (weekNumber - 1) * 5 + (isAdvanced ? 10 : 0));
+
+    if (workoutIdx === 0) {
+      list.push(
+        {
+          exerciseId: 'strict-pullup',
+          sets: strictSets,
+          reps: formatRange(strictLow, strictHigh),
+          restSeconds: restBase,
+          tempoNote: 'Start from dead hang, drive elbows to ribs, 1–2 reps in reserve',
+        },
+        {
+          exerciseId: 'pause-negatives',
+          sets: needsDeload ? 2 : 3,
+          reps: `${isAdvanced ? '3' : '2–3'} reps (2s pauses)`,
+          restSeconds: restBase + 10,
+          tempoNote: 'Freeze cleanly at top and mid-range with zero hip swing',
+        },
+      );
+      if (minutesPerDay >= 20) {
+        list.push({
+          exerciseId: 'dead-hang',
+          sets: 2,
+          reps: `${deadHangSec} sec`,
+          restSeconds: 75 + recoveryBufferSec,
+          tempoNote: 'Strong grip finisher — stop well before sudden slip',
+        });
+      }
+    } else if (workoutIdx === 1) {
+      list.push(
+        {
+          exerciseId: 'strict-pullup',
+          sets: strictSets,
+          reps: formatRange(strictLow, strictHigh),
+          restSeconds: restBase,
+          tempoNote: `Primary volume builder toward ${targetReps} strict pull-ups`,
+        },
+        {
+          exerciseId: 'negative-pullup',
+          sets: needsDeload ? 2 : 3,
+          reps: `${isAdvanced ? '3–4' : '3'} reps (4s lower)`,
+          restSeconds: restBase + 10,
+          tempoNote: 'Slow, uniform eccentric speed down to straight arms',
+        },
+        {
+          exerciseId: 'top-hold-pullup',
+          sets: 2,
+          reps: `${topHoldSec} sec`,
+          restSeconds: 90 + recoveryBufferSec,
+          tempoNote: 'Lock chin cleanly above bar with elbows pulled tight',
+        },
+      );
+    } else if (workoutIdx === 2) {
+      // Advanced athletes unlock crisp low-rep Fast / Explosive Pull-ups on Workout 3
+      if (isAdvanced) {
+        list.push({
+          exerciseId: 'explosive-pullup',
+          sets: 3,
+          reps: `${Math.min(4, Math.max(2, Math.round(effectiveMax * 0.32)))} crisp reps`,
+          restSeconds: 120 + recoveryBufferSec,
+          tempoNote: 'Maximum bar speed — stop the set immediately when speed drops',
+        });
+      }
+      list.push(
+        {
+          exerciseId: 'pause-negatives',
+          sets: needsDeload ? 2 : 3,
+          reps: `${needsDeload ? '2' : '3'} reps (2–3s pauses)`,
+          restSeconds: restBase + 10,
+          tempoNote: 'Isometric control at chin-over-bar and 90° midpoint',
+        },
+        {
+          exerciseId: 'dead-hang',
+          sets: 2,
+          reps: `${deadHangSec} sec`,
+          restSeconds: 75 + recoveryBufferSec,
+          tempoNote: 'Steady active hang for grip and shoulder resilience',
+        },
+      );
+    } else {
+      list.push(
+        {
+          exerciseId: 'strict-pullup',
+          sets: needsDeload ? 2 : 3,
+          reps: formatRange(Math.max(2, strictLow - 1), strictHigh),
+          restSeconds: restBase,
+          tempoNote: 'Crisp reps leaving 2 in reserve to stay fresh for Sunday’s max test',
+        },
+        {
+          exerciseId: isAdvanced ? 'explosive-pullup' : 'top-hold-pullup',
+          sets: 2,
+          reps: isAdvanced ? '2–3 crisp reps' : `${topHoldSec} sec`,
+          restSeconds: 110 + recoveryBufferSec,
+          tempoNote: isAdvanced
+            ? 'Snap upward cleanly without kipping — zero fatigue grinding'
+            : 'Short high-tension hold protecting elbows before test day',
+        },
+      );
+    }
+
+    return list.slice(0, maxMain);
+  };
+
+  const workoutTitles = [
+    isZeroStrict ? 'Control & Eccentric Base' : 'Strict Control & Back Strength',
+    'Volume & Strength Build',
+    isAdvanced ? 'Explosive Power & Pause Control' : 'Pause & Isometric Strength',
+    'Technique & Test Readiness',
+  ];
+
+  const barNote = hasBarDeclared
+    ? ''
+    : ' Requires a sturdy pull-up bar (update your profile equipment anytime).';
+
+  const programDays = getPullupProgramDaysForWeek(weekNumber); // e.g. [1,3,4,6,7]
+  const days: PlanDay[] = programDays.map((programDay, idxZero) => {
+    const isSundayTest = idxZero === 4;
+    const weekDay = ((programDay - 1) % 7) + 1;
+    const scheduledDate = getPullupDateForProgramDay(startDate, programDay);
+
+    if (isSundayTest) {
+      const warmups = baseWarmups(true);
+      const testMain: PlanExercise = {
+        exerciseId: 'strict-pullup',
+        sets: 1,
+        reps: '1 max strict set (stop on form break)',
+        restSeconds: 150,
+        tempoNote:
+          'Dead hang start, chin cleanly over bar, zero kipping or swinging. Stop immediately when form breaks.',
+      };
+      return {
+        id: `w${weekNumber}-d5-pullups-test`,
+        dayNumber: 5,
+        programDay,
+        weekDay: 7,
+        scheduledDate,
+        title: `Week ${weekNumber} Sunday Max Pull-up Test`,
+        sessionType: 'skill',
+        estimatedMinutes: Math.max(10, Math.min(20, minutesPerDay)),
+        coachingNote: `Warm up thoroughly, take a short countdown, then perform ONE controlled maximum strict pull-up set (previous baseline: ${effectiveMax} reps · goal target: ${targetReps} reps). Zero extra burnout sets.${barNote}`,
+        exercises: [...warmups, testMain],
+        isWeeklyTest: true,
+        testTargetReps: targetReps,
+        previousMaxReps: effectiveMax,
+      };
+    }
+
+    const warmups = baseWarmups(false);
+    const mains = makeNormalWorkoutMain(idxZero);
+    const combined = [...warmups, ...mains];
+    const seen = new Set<string>();
+    const deduped = combined.filter((ex) => {
+      if (seen.has(ex.exerciseId)) return false;
+      seen.add(ex.exerciseId);
+      return true;
+    });
+    const ordered = [
+      ...deduped.filter((ex) => isPullupWarmupDisplayItem(ex.exerciseId)),
+      ...deduped.filter((ex) => !isPullupWarmupDisplayItem(ex.exerciseId)),
+    ];
+
+    const intensityTag = needsDeload
+      ? `Lighter recovery-adjusted pulling load — stop sets crisp and completely pain-free.${barNote}`
+      : idxZero === 1
+        ? `Primary vertical-pull builder toward ${targetReps} strict pull-ups. Stop sets before form breaks.${barNote}`
+        : idxZero === 2
+          ? `${isAdvanced ? 'Explosive speed + strict pause control — stop as soon as bar speed slows.' : 'Controlled pause strength protecting elbows and building chin-over-bar power.'}${barNote}`
+          : `Crisp technical work keeping shoulders and grip fresh for Sunday’s test (goal: ${targetReps} reps).${barNote}`;
+
+    return {
+      id: `w${weekNumber}-d${idxZero + 1}-pullups`,
+      dayNumber: idxZero + 1,
+      programDay,
+      weekDay,
+      scheduledDate,
+      title: workoutTitles[idxZero],
+      sessionType: idxZero === 2 ? 'skill' : 'strength',
+      estimatedMinutes: Math.min(60, minutesPerDay),
+      coachingNote: intensityTag,
+      exercises: ordered,
+    };
+  });
+
+  const adaptationSummary =
+    weekNumber === 1
+      ? `Week 1 built from your ${initialMax}-rep pull-up baseline toward ${targetReps} strict pull-ups (~${minutesPerDay} min/day).`
+      : input.testSkipped
+        ? `Week ${weekNumber} generated conservatively from your previous ${previousMax}-rep baseline because Week ${weekNumber - 1}'s Sunday test was missed (no result fabricated).`
+        : needsDeload
+          ? `Week ${weekNumber} reduced pulling volume and added rest after your previous week feedback (${analysis?.painReported ? 'elbow/shoulder discomfort noted' : analysis?.repDeltaVsPrevious !== null && (analysis?.repDeltaVsPrevious ?? 0) < 0 ? 'reps dipped' : 'high effort / missed sessions'}).`
+          : strongProgress
+            ? `Week ${weekNumber} progressed workload cleanly from your verified ${effectiveMax}-rep Sunday test toward ${targetReps} strict pull-ups.`
+            : `Week ${weekNumber} consolidated your ${effectiveMax}-rep baseline with strict form and steady tendon-friendly pacing toward ${targetReps} reps.`;
+
+  const focusLabel =
+    weekNumber === 1
+      ? isZeroStrict
+        ? 'Grip, Hangs & Eccentric Foundation'
+        : 'Pulling Foundation & Form'
+      : needsDeload
+        ? 'Adjusted Recovery & Tendon Care'
+        : weekNumber === 2
+          ? 'Steady Pulling Volume Build'
+          : weekNumber === 3
+            ? isAdvanced
+              ? 'Power & Isometric Control'
+              : 'Pause & Vertical Strength'
+            : 'Peak Readiness & Final Check';
+
+  return {
+    weekNumber,
+    focus: focusLabel,
+    progressionFocus: needsDeload
+      ? 'Dialed pulling volume down to restore fresh elbows, grip, and back mechanics.'
+      : `Four structured Pull-up workouts + two real rest days leading into Sunday’s Week ${weekNumber} max test.`,
+    recoveryGuidance:
+      age >= 40
+        ? 'Tuesday and Friday are real rest days — elbow and shoulder tendons need generous recovery between pulling days.'
+        : 'Tuesday and Friday are full rest days between vertical-pull sessions to protect grip, elbows, and shoulders.',
+    adaptivePullup: {
+      version: 2,
+      initialMaxReps: initialMax,
+      targetReps,
+      minutesPerDay,
+      previousMaxReps: effectiveMax,
+      testStatus: 'pending',
+      generatedAt: new Date().toISOString(),
+      generatedBy: 'local_engine',
+      adaptationSummary,
+      ...(analysis ? { weeklyAnalysis: analysis } : {}),
+      equipment: selectedEquipment,
+      experience: input.experience,
+      profileSnapshot: {
+        age,
+        ...(typeof input.heightCm === 'number' ? { heightCm: input.heightCm } : {}),
+        ...(typeof input.weightKg === 'number' ? { weightKg: input.weightKg } : {}),
+        ...(input.gender ? { gender: input.gender as GenderOption } : {}),
+      },
+    },
+    days,
+  };
+}
+
+/**
+ * Initial Week-1-ONLY Pull-ups local plan generator.
+ * Weeks 2, 3, and 4 remain ungenerated until the previous week's Sunday max
+ * strict pull-up test is completed or explicitly skipped.
+ */
+function buildPullup30DayLocalPlan(input: LocalPlanInput): TrainingPlan {
+  const goal = getGoalById('pullups')!;
+  const selectedEquipment =
+    input.equipment ||
+    (Array.isArray(input.assessment.equipment)
+      ? input.assessment.equipment.map(String)
+      : ['none']);
+  const startDate = input.startDate || new Date().toISOString().slice(0, 10);
+  const currentMax = Math.max(0, Math.round(Number(input.assessment.currentMaxReps ?? 0)));
+  const rawTarget = Number(input.assessment.targetReps ?? 0);
+  const targetReps =
+    Number.isFinite(rawTarget) && rawTarget >= 1
+      ? Math.max(Math.max(1, currentMax), Math.round(rawTarget))
+      : Math.max(currentMax + 4, 5);
+  const minutesPerDay = Math.min(90, Math.max(10, Number(input.assessment.minutesPerDay || 20)));
+  const difficulty: ProgramDifficulty =
+    currentMax <= 3 ? 'beginner' : currentMax >= PULLUP_ADVANCED_MIN_STRICT_REPS ? 'challenging' : 'normal';
+
+  const week1 = buildPullupWeekLocal({
+    weekNumber: 1,
+    startDate,
+    initialMaxReps: currentMax,
+    previousMaxReps: currentMax,
+    latestTestMaxReps: null,
+    targetReps,
+    minutesPerDay,
+    experience: input.experience,
+    equipment: selectedEquipment,
+    age: input.age ?? Number(input.assessment.age ?? 28),
+    heightCm: input.heightCm,
+    weightKg: input.weightKg,
+    gender: input.gender,
+  });
+
+  const nowIso = new Date().toISOString();
+  return {
+    id: `plan-pullups-${Date.now()}`,
+    goalId: 'pullups',
+    goalTitle: goal.title,
+    planTitle: `30-Day Pull-ups — ${currentMax} → ${targetReps} Reps`,
+    durationMonths: 1,
+    startDate,
+    difficulty,
+    experienceLevel: input.experience,
+    daysPerWeek: 5,
+    targetFocus: `${targetReps} consecutive strict pull-ups`,
+    summary: `Adaptive 30-day Pull-ups plan starting from ${currentMax} strict reps toward your ${targetReps}-rep target (~${minutesPerDay} min/day). Only Week 1 is generated now — Weeks 2, 3, and 4 adapt after each Sunday max strict pull-up test.`,
+    objectives: [
+      'Complete 4 structured Pull-up workouts + 2 real rest days each week.',
+      'Perform one honest Sunday maximum strict pull-up test every 7th day.',
+      `Generate Weeks 2–4 adaptively from real results toward ${targetReps} strict pull-ups.`,
+    ],
+    recoveryConsiderations: [
+      'Tuesday and Friday are real rest days — elbows and shoulders adapt slower than muscle.',
+      'Stop sets immediately when strict form breaks or sharp elbow/shoulder pain appears.',
+    ],
+    progressionCriteria: [
+      'Complete Sunday’s max test to unlock and personalize the next 7-day cycle.',
+      'Your original target is preserved accurately across all 4 weeks.',
+    ],
+    safetyCaveat: goal.medicalLimitationNote,
+    checkpoints: [
+      {
+        week: 1,
+        label: 'Week 1 Sunday Test (Day 7)',
+        guidance: 'Warm up, complete one strict max pull-up set, and unlock adaptive Week 2.',
+      },
+      {
+        week: 2,
+        label: 'Week 2 Sunday Test (Day 14)',
+        guidance: 'Log honest strict pull-up reps to unlock adaptive Week 3.',
+      },
+      {
+        week: 3,
+        label: 'Week 3 Sunday Test (Day 21)',
+        guidance: 'Log honest strict pull-up reps to unlock adaptive Week 4.',
+      },
+      {
+        week: 4,
+        label: 'Week 4 Final Test (Day 28)',
+        guidance: 'Compare initial, weekly, and final strict pull-ups against your original target.',
+      },
+    ],
+    weeks: [week1],
+    source: 'local_engine',
+    status: 'active',
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+}
+
 /**
  * Deterministic, safety-conscious offline coaching engine.
  * Used explicitly when the user chooses offline plan creation or when
@@ -557,6 +1229,9 @@ export function buildLocalStructuredPlan(input: LocalPlanInput): TrainingPlan {
   );
   if (input.goalId === 'pushups' && !isFullBodyEarly) {
     return buildPushup30DayLocalPlan(input);
+  }
+  if (input.goalId === 'pullups' && !isFullBodyEarly) {
+    return buildPullup30DayLocalPlan(input);
   }
 
   const goal = getGoalById(input.goalId)!;

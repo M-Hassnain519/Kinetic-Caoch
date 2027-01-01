@@ -297,9 +297,13 @@ export const firestoreService = {
         const isWeeklyPushup =
           plan.goalId === 'pushups' &&
           safeWeeks.some((w) => w.adaptivePushup?.version === 2 || w.days.some((d) => d.isWeeklyTest));
+        const isWeeklyPullup =
+          plan.goalId === 'pullups' &&
+          safeWeeks.some((w) => w.adaptivePullup?.version === 2 || w.days.some((d) => d.isWeeklyTest));
+        const isWeeklyAdaptive = isWeeklyPushup || isWeeklyPullup;
         const allDone =
           safeWeeks.length > 0 &&
-          (!isWeeklyPushup || safeWeeks.length >= 4) &&
+          (!isWeeklyAdaptive || safeWeeks.length >= 4) &&
           safeWeeks.every((w) => w.days.every((d) => d.completed || d.testSkipped));
         await updateDoc(ref, {
           status: allDone ? 'completed' : plan.status,

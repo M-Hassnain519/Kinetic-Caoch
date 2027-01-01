@@ -18,8 +18,8 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { getExerciseById } from '../data/exercises';
-import { requestPushupWeekAI } from '../lib/api';
-import { buildPushupWeekLocal } from '../utils/planGenerator';
+import { requestPullupWeekAI, requestPushupWeekAI } from '../lib/api';
+import { buildPullupWeekLocal, buildPushupWeekLocal } from '../utils/planGenerator';
 import {
   getPushupFinalSummary,
   getPushupInitialMax,
@@ -29,7 +29,17 @@ import {
   isWeeklyAdaptivePushupPlan,
   summarizePreviousWeekForAI,
 } from '../lib/pushupWeekly';
+import {
+  getPullupFinalSummary,
+  getPullupInitialMax,
+  getPullupOriginalTarget,
+  getReadyNextPullupWeekNumber,
+  isPullupWarmupDisplayItem,
+  isWeeklyAdaptivePullupPlan,
+  summarizePreviousPullupWeekForAI,
+} from '../lib/pullupWeekly';
 import { isPushupDayCompleted } from '../lib/pushupSession';
+import { isPullupDayCompleted } from '../lib/pullupSession';
 import { ExerciseVisual } from '../components/ExerciseVisual';
 import { ExerciseDemoPlayer } from '../components/ExerciseDemoPlayer';
 import {
@@ -184,6 +194,7 @@ export const PlansScreen: React.FC<PlansScreenProps> = ({
         let rowWeekNum = Math.min(currentPlan.weeks.length, Math.ceil(rowStart / 7));
 
         const adaptivePushup = isWeeklyAdaptivePushupPlan(currentPlan);
+        const adaptivePullup = isWeeklyAdaptivePullupPlan(currentPlan);
         for (let pd = rowStart; pd <= rowStart + 6; pd++) {
           if (pd > rowEnd) {
             cells.push(null);
@@ -192,7 +203,7 @@ export const PlansScreen: React.FC<PlansScreenProps> = ({
           const hit = sessionByProgramDay.get(pd);
           const calendarWeekNum = Math.ceil(pd / 7);
           const weekExists = currentPlan.weeks.some((w) => w.weekNumber === calendarWeekNum);
-          const isUngenerated = adaptivePushup && pd <= 28 && !weekExists;
+          const isUngenerated = (adaptivePushup || adaptivePullup) && pd <= 28 && !weekExists;
           const weekNum =
             hit?.weekNumber ??
             (isUngenerated
@@ -402,13 +413,25 @@ export const PlansScreen: React.FC<PlansScreenProps> = ({
       {currentPlan && (() => {
         const isPushupPlan =
           currentPlan.goalId === 'pushups' && !/full\s*body/i.test(currentPlan.goalTitle);
+        const isPullupPlan =
+          currentPlan.goalId === 'pullups' && !/full\s*body/i.test(currentPlan.goalTitle);
         const isAdaptivePushup = isWeeklyAdaptivePushupPlan(currentPlan);
+        const isAdaptivePullup = isWeeklyAdaptivePullupPlan(currentPlan);
+        const isAdaptiveWeeklyPlan = isAdaptivePushup || isAdaptivePullup;
+        const isGroupedStrengthPlan = isPushupPlan || isPullupPlan;
+        const goalShortLabel = isPullupPlan ? 'Pull-ups' : 'Push-ups';
+        const goalSingularLabel = isPullupPlan ? 'Pull-up' : 'Push-up';
+        const goalLowerLabel = isPullupPlan ? 'pull-up' : 'push-up';
         const readyNextWeekNum = isAdaptivePushup
           ? getReadyNextPushupWeekNumber(currentPlan)
-          : null;
-        const pushupFinalSummary = isAdaptivePushup
+          : isAdaptivePullup
+            ? getReadyNextPullupWeekNumber(currentPlan)
+            : null;
+        const adaptiveFinalSummary = isAdaptivePushup
           ? getPushupFinalSummary(currentPlan)
-          : null;
+          : isAdaptivePullup
+            ? getPullupFinalSummary(currentPlan)
+            : null;
 
         const handleGenerateAdaptiveWeek = async (targetWeekNum: 2 | 3 | 4) => {
           if (genWeekBusy) return;
@@ -419,70 +442,115 @@ export const PlansScreen: React.FC<PlansScreenProps> = ({
             const prevWeekNum = targetWeekNum - 1;
             const prevWeek = currentPlan.weeks.find((w) => w.weekNumber === prevWeekNum);
             const prevTestDay = prevWeek?.days.find((d) => d.isWeeklyTest);
-            const initialMaxReps = getPushupInitialMax(currentPlan);
-            const targetReps = getPushupOriginalTarget(currentPlan);
+            const initialMaxReps = isAdaptivePullup
+              ? getPullupInitialMax(currentPlan)
+              : getPushupInitialMax(currentPlan);
+            const targetReps = isAdaptivePullup
+              ? getPullupOriginalTarget(currentPlan)
+              : getPushupOriginalTarget(currentPlan);
+            const prevMeta = isAdaptivePullup ? prevWeek?.adaptivePullup : prevWeek?.adaptivePushup;
             const prevMaxReps =
-              prevWeek?.adaptivePushup?.previousMaxReps ??
+              prevMeta?.previousMaxReps ??
               prevTestDay?.previousMaxReps ??
               initialMaxReps;
             const recordedScore =
               typeof prevTestDay?.recordedTestMaxReps === 'number'
                 ? prevTestDay.recordedTestMaxReps
-                : typeof prevWeek?.adaptivePushup?.achievedMaxReps === 'number'
-                  ? prevWeek.adaptivePushup.achievedMaxReps
+                : typeof prevMeta?.achievedMaxReps === 'number'
+                  ? prevMeta.achievedMaxReps
                   : null;
             const testSkipped =
               recordedScore === null &&
               (Boolean(prevTestDay?.testSkipped) ||
-                prevWeek?.adaptivePushup?.testStatus === 'missed_continued');
-            const w1Meta = currentPlan.weeks.find((w) => w.weekNumber === 1)?.adaptivePushup;
+                prevMeta?.testStatus === 'missed_continued');
+            const w1Week = currentPlan.weeks.find((w) => w.weekNumber === 1);
+            const w1Meta = isAdaptivePullup ? w1Week?.adaptivePullup : w1Week?.adaptivePushup;
             const minutesPerDay = w1Meta?.minutesPerDay || 20;
 
-            const prevSummary = summarizePreviousWeekForAI(
-              currentPlan,
-              workouts,
-              prevWeekNum,
-              recordedScore,
-              prevMaxReps,
-            );
+            const prevSummary = isAdaptivePullup
+              ? summarizePreviousPullupWeekForAI(
+                  currentPlan,
+                  workouts,
+                  prevWeekNum,
+                  recordedScore,
+                  prevMaxReps,
+                )
+              : summarizePreviousWeekForAI(
+                  currentPlan,
+                  workouts,
+                  prevWeekNum,
+                  recordedScore,
+                  prevMaxReps,
+                );
 
             let newWeek;
             let genSource: 'ai' | 'local_engine' = 'local_engine';
             const resolvedStartDate = currentPlan.startDate || planStartIso || getLocalTodayIso();
             const buildLocalFallback = () =>
-              buildPushupWeekLocal({
-                weekNumber: targetWeekNum,
-                startDate: resolvedStartDate,
-                initialMaxReps,
-                previousMaxReps: prevMaxReps,
-                latestTestMaxReps: recordedScore,
-                testSkipped,
-                targetReps,
-                minutesPerDay,
-                experience: profile.experience,
-                equipment: profile.equipment,
-                age: profile.age,
-                heightCm: profile.heightCm,
-                weightKg: profile.weightKg,
-                gender: profile.gender,
-                previousWeekAnalysis: prevSummary.analysis,
-              });
+              isAdaptivePullup
+                ? buildPullupWeekLocal({
+                    weekNumber: targetWeekNum,
+                    startDate: resolvedStartDate,
+                    initialMaxReps,
+                    previousMaxReps: prevMaxReps,
+                    latestTestMaxReps: recordedScore,
+                    testSkipped,
+                    targetReps,
+                    minutesPerDay,
+                    experience: profile.experience,
+                    equipment: profile.equipment,
+                    age: profile.age,
+                    heightCm: profile.heightCm,
+                    weightKg: profile.weightKg,
+                    gender: profile.gender,
+                    previousWeekAnalysis: prevSummary.analysis,
+                  })
+                : buildPushupWeekLocal({
+                    weekNumber: targetWeekNum,
+                    startDate: resolvedStartDate,
+                    initialMaxReps,
+                    previousMaxReps: prevMaxReps,
+                    latestTestMaxReps: recordedScore,
+                    testSkipped,
+                    targetReps,
+                    minutesPerDay,
+                    experience: profile.experience,
+                    equipment: profile.equipment,
+                    age: profile.age,
+                    heightCm: profile.heightCm,
+                    weightKg: profile.weightKg,
+                    gender: profile.gender,
+                    previousWeekAnalysis: prevSummary.analysis,
+                  });
 
             const isOffline = typeof navigator !== 'undefined' && !navigator.onLine;
             if (!isOffline) {
               try {
-                const aiRes = await requestPushupWeekAI({
-                  weekNumber: targetWeekNum,
-                  startDate: resolvedStartDate,
-                  initialMaxReps,
-                  previousMaxReps: prevMaxReps,
-                  latestTestMaxReps: recordedScore,
-                  testSkipped,
-                  targetReps,
-                  minutesPerDay,
-                  profile,
-                  previousWeekSummary: prevSummary,
-                });
+                const aiRes = isAdaptivePullup
+                  ? await requestPullupWeekAI({
+                      weekNumber: targetWeekNum,
+                      startDate: resolvedStartDate,
+                      initialMaxReps,
+                      previousMaxReps: prevMaxReps,
+                      latestTestMaxReps: recordedScore,
+                      testSkipped,
+                      targetReps,
+                      minutesPerDay,
+                      profile,
+                      previousWeekSummary: prevSummary,
+                    })
+                  : await requestPushupWeekAI({
+                      weekNumber: targetWeekNum,
+                      startDate: resolvedStartDate,
+                      initialMaxReps,
+                      previousMaxReps: prevMaxReps,
+                      latestTestMaxReps: recordedScore,
+                      testSkipped,
+                      targetReps,
+                      minutesPerDay,
+                      profile,
+                      previousWeekSummary: prevSummary,
+                    });
                 newWeek = aiRes.week;
                 genSource = 'ai';
               } catch {
@@ -531,6 +599,13 @@ export const PlansScreen: React.FC<PlansScreenProps> = ({
                     achievedMaxReps: undefined,
                   }
                 : undefined,
+              adaptivePullup: w.adaptivePullup
+                ? {
+                    ...w.adaptivePullup,
+                    testStatus: 'missed_continued' as const,
+                    achievedMaxReps: undefined,
+                  }
+                : undefined,
               days: w.days.map((d) =>
                 d.id === dayId
                   ? {
@@ -554,13 +629,13 @@ export const PlansScreen: React.FC<PlansScreenProps> = ({
         return (
         <div className="space-y-4">
           {/* A. PLAN OVERVIEW */}
-          {isPushupPlan ? (
+          {isGroupedStrengthPlan ? (
             <section className="rounded-2xl overflow-hidden border border-[#087F73]/30 shadow-sm bg-white dark:bg-slate-900">
               <div className="relative bg-gradient-to-br from-[#101B3D] via-[#0B3C49] to-[#087F73] text-white p-4 sm:p-5 space-y-4">
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0">
                     <p className="text-[11px] font-bold uppercase tracking-[0.12em] text-[#FFB39F]">
-                      30 Days / 4 Weeks · Push-ups
+                      30 Days / 4 Weeks · {goalShortLabel}
                     </p>
                     <h2 className="mt-1 font-display text-xl sm:text-2xl font-extrabold tracking-tight text-white">
                       {currentPlan.planTitle}
@@ -636,7 +711,7 @@ export const PlansScreen: React.FC<PlansScreenProps> = ({
                   aria-valuenow={completionStats.pct}
                   aria-valuemin={0}
                   aria-valuemax={100}
-                  aria-label="Push-ups completion percentage"
+                  aria-label={`${goalShortLabel} completion percentage`}
                   className="h-2 w-full rounded-full bg-white/20 overflow-hidden"
                 >
                   <div
@@ -872,19 +947,19 @@ export const PlansScreen: React.FC<PlansScreenProps> = ({
           </section>
           )}
 
-          {/* ADAPTIVE PUSH-UP: Final 30-Day Comparison Summary (when Week 4 completes) */}
-          {isAdaptivePushup && pushupFinalSummary?.isFinalWeekComplete && (
+          {/* ADAPTIVE PUSH-UP / PULL-UP: Final 30-Day Comparison Summary (when Week 4 completes) */}
+          {isAdaptiveWeeklyPlan && adaptiveFinalSummary?.isFinalWeekComplete && (
             <section
-              data-testid="pushup-final-summary-card"
+              data-testid={isAdaptivePullup ? 'pullup-final-summary-card' : 'pushup-final-summary-card'}
               className="rounded-2xl bg-gradient-to-br from-[#101B3D] to-[#087F73] text-white p-4 sm:p-5 space-y-3 shadow-md"
             >
               <div className="flex items-start justify-between gap-2">
                 <div>
                   <p className="text-[11px] font-bold uppercase tracking-[0.12em] text-[#FFB39F]">
-                    30-Day Push-up Summary
+                    30-Day {goalSingularLabel} Summary
                   </p>
                   <h2 className="font-display text-xl font-extrabold">
-                    {pushupFinalSummary.targetAchieved
+                    {adaptiveFinalSummary.targetAchieved
                       ? 'Target Achieved!'
                       : '30-Day Cycle Complete'}
                   </h2>
@@ -895,37 +970,37 @@ export const PlansScreen: React.FC<PlansScreenProps> = ({
                 <div className="rounded-xl bg-white/10 p-2.5">
                   <p className="text-[10px] uppercase text-white/75">Starting Max</p>
                   <p className="font-mono text-lg font-extrabold tabular-nums">
-                    {pushupFinalSummary.initialMaxReps}
+                    {adaptiveFinalSummary.initialMaxReps}
                   </p>
                 </div>
                 <div className="rounded-xl bg-white/10 p-2.5">
                   <p className="text-[10px] uppercase text-white/75">Latest Test</p>
                   <p className="font-mono text-lg font-extrabold tabular-nums">
-                    {pushupFinalSummary.latestWeeklyMaxReps ?? '—'}
+                    {adaptiveFinalSummary.latestWeeklyMaxReps ?? '—'}
                   </p>
                 </div>
                 <div className="rounded-xl bg-white/10 p-2.5">
                   <p className="text-[10px] uppercase text-white/75">Final Max</p>
                   <p className="font-mono text-lg font-extrabold tabular-nums">
-                    {pushupFinalSummary.finalAchievedMaxReps ?? '—'}
+                    {adaptiveFinalSummary.finalAchievedMaxReps ?? '—'}
                   </p>
                 </div>
                 <div className="rounded-xl bg-white/15 p-2.5">
                   <p className="text-[10px] uppercase text-white/75">Target</p>
                   <p className="font-mono text-lg font-extrabold tabular-nums text-[#7EE8DA]">
-                    {pushupFinalSummary.originalTargetReps}
+                    {adaptiveFinalSummary.originalTargetReps}
                   </p>
                 </div>
               </div>
               <p className="text-xs text-white/85 tabular-nums">
                 Actual improvement:{' '}
                 <strong className="text-white">
-                  {pushupFinalSummary.actualImprovementReps !== null
-                    ? `${pushupFinalSummary.actualImprovementReps >= 0 ? '+' : ''}${pushupFinalSummary.actualImprovementReps} strict reps`
+                  {adaptiveFinalSummary.actualImprovementReps !== null
+                    ? `${adaptiveFinalSummary.actualImprovementReps >= 0 ? '+' : ''}${adaptiveFinalSummary.actualImprovementReps} strict ${goalLowerLabel} reps`
                     : 'No Sunday test score recorded'}
                 </strong>
                 . Recorded weekly tests:{' '}
-                {pushupFinalSummary.weeklyRecords
+                {adaptiveFinalSummary.weeklyRecords
                   .map((r) =>
                     r.maxReps !== null
                       ? `W${r.weekNumber}: ${r.maxReps}`
@@ -938,17 +1013,21 @@ export const PlansScreen: React.FC<PlansScreenProps> = ({
             </section>
           )}
 
-          {/* ADAPTIVE PUSH-UP: Generate Next Week Card */}
-          {isAdaptivePushup && readyNextWeekNum !== null && (() => {
+          {/* ADAPTIVE PUSH-UP / PULL-UP: Generate Next Week Card */}
+          {isAdaptiveWeeklyPlan && readyNextWeekNum !== null && (() => {
             const prevWeek = currentPlan.weeks.find((w) => w.weekNumber === readyNextWeekNum - 1);
             const prevTestDay = prevWeek?.days.find((d) => d.isWeeklyTest);
             const completedNormal = (prevWeek?.days || []).filter((d) => !d.isWeeklyTest && d.completed).length;
+            const prevMeta = isAdaptivePullup ? prevWeek?.adaptivePullup : prevWeek?.adaptivePushup;
             const prevScore =
               typeof prevTestDay?.recordedTestMaxReps === 'number'
                 ? prevTestDay.recordedTestMaxReps
-                : typeof prevWeek?.adaptivePushup?.achievedMaxReps === 'number'
-                  ? prevWeek.adaptivePushup.achievedMaxReps
+                : typeof prevMeta?.achievedMaxReps === 'number'
+                  ? prevMeta.achievedMaxReps
                   : null;
+            const originalTargetForDisplay = isAdaptivePullup
+              ? getPullupOriginalTarget(currentPlan)
+              : getPushupOriginalTarget(currentPlan);
             return (
               <section
                 data-testid="generate-adaptive-week-card"
@@ -968,10 +1047,10 @@ export const PlansScreen: React.FC<PlansScreenProps> = ({
                 <p className="text-xs text-white/85 leading-relaxed">
                   Based on your real Week {readyNextWeekNum - 1} data ({completedNormal}/4 workouts completed ·{' '}
                   {prevScore !== null
-                    ? `Sunday test: ${prevScore} strict reps`
+                    ? `Sunday test: ${prevScore} strict ${goalLowerLabel}s`
                     : 'Sunday test skipped — keeping conservative baseline'}
                   ). Original target stays at{' '}
-                  <strong className="text-white">{getPushupOriginalTarget(currentPlan)} reps</strong>.
+                  <strong className="text-white">{originalTargetForDisplay} strict {goalLowerLabel}s</strong>.
                 </p>
                 {genWeekError && (
                   <p className="text-xs text-[#FFD1C7]">{genWeekError}</p>
@@ -1335,7 +1414,7 @@ export const PlansScreen: React.FC<PlansScreenProps> = ({
                       <Clock className="w-3.5 h-3.5" aria-hidden="true" />
                       ~{selectedCell.session.estimatedMinutes} min
                     </span>
-                    {isPushupPlan && (
+                    {isGroupedStrengthPlan && (
                       <span className="tabular-nums font-medium text-slate-700 dark:text-slate-300">
                         {selectedCell.session.exercises.length} exercises
                       </span>
@@ -1386,12 +1465,12 @@ export const PlansScreen: React.FC<PlansScreenProps> = ({
                               <div className="min-w-0 flex-1">
                                 <p
                                   className={`text-sm font-semibold text-slate-900 dark:text-slate-100 ${
-                                    isPushupPlan ? 'leading-snug' : 'truncate'
+                                    isGroupedStrengthPlan ? 'leading-snug' : 'truncate'
                                   }`}
                                 >
                                   {globalIdx + 1}. {ex?.name || pe.exerciseId}
                                 </p>
-                                {isPushupPlan ? (
+                                {isGroupedStrengthPlan ? (
                                   <p className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-300 tabular-nums">
                                     <span className="font-mono font-semibold text-slate-800 dark:text-slate-100">
                                       {pe.sets} × {pe.reps}
@@ -1408,12 +1487,12 @@ export const PlansScreen: React.FC<PlansScreenProps> = ({
                               </div>
                             </div>
                             <div className="flex items-center gap-2 shrink-0">
-                              {!isPushupPlan && (
+                              {!isGroupedStrengthPlan && (
                                 <span className="font-mono text-xs font-semibold text-slate-800 dark:text-slate-100 whitespace-nowrap tabular-nums">
                                   {pe.sets} × {pe.reps}
                                 </span>
                               )}
-                              {isPushupPlan && (
+                              {isGroupedStrengthPlan && (
                                 <span className="text-[10px] font-semibold uppercase tracking-wide text-[#087F73] dark:text-[#5EEAD4]">
                                   3D
                                 </span>
@@ -1465,7 +1544,7 @@ export const PlansScreen: React.FC<PlansScreenProps> = ({
                       );
                     };
 
-                    if (!isPushupPlan) {
+                    if (!isGroupedStrengthPlan) {
                       return (
                         <div className="divide-y divide-slate-100 dark:divide-slate-800 border-t border-slate-100 dark:border-slate-800">
                           {selectedCell.session.exercises.map((pe, idx) => renderExRow(pe, idx))}
@@ -1477,6 +1556,7 @@ export const PlansScreen: React.FC<PlansScreenProps> = ({
                     const isWeeklyTestSession = Boolean(selectedCell.session.isWeeklyTest);
                     const isWarmupRow = (pe: PlanDay['exercises'][number], idx: number) => {
                       if (isWeeklyTestSession) return idx < selectedCell.session!.exercises.length - 1;
+                      if (isPullupPlan) return isPullupWarmupDisplayItem(pe.exerciseId);
                       return isPushupWarmupDisplayItem(pe.exerciseId, pe.sets, pe.restSeconds);
                     };
                     const indexed = selectedCell.session.exercises.map((pe, idx) => ({ pe, idx }));
@@ -1559,16 +1639,31 @@ export const PlansScreen: React.FC<PlansScreenProps> = ({
                       </div>
                     </div>
                   ) : (() => {
-                    const isCompletedPushupDay =
-                      isPushupPlan &&
-                      isPushupDayCompleted(
+                    const isCompletedStandaloneStrengthDay =
+                      (isPushupPlan &&
+                        isPushupDayCompleted(
+                          currentPlan,
+                          selectedCell.weekNumber,
+                          selectedCell.session!.id,
+                          workouts,
+                        )) ||
+                      (isPullupPlan &&
+                        isPullupDayCompleted(
+                          currentPlan,
+                          selectedCell.weekNumber,
+                          selectedCell.session!.id,
+                          workouts,
+                        ));
+                    const isCompletedPullupDay =
+                      isPullupPlan &&
+                      isPullupDayCompleted(
                         currentPlan,
                         selectedCell.weekNumber,
                         selectedCell.session!.id,
                         workouts,
                       );
                     const matchesDraft =
-                      !isCompletedPushupDay &&
+                      !isCompletedStandaloneStrengthDay &&
                       activeDraft &&
                       activeDraft.planId === currentPlan.id &&
                       activeDraft.weekNumber === selectedCell.weekNumber &&
@@ -1577,9 +1672,13 @@ export const PlansScreen: React.FC<PlansScreenProps> = ({
                     const isTestSkipped = Boolean(selectedCell.session!.testSkipped);
                     return (
                       <div className="space-y-2.5">
-                        {isCompletedPushupDay && (
+                        {isCompletedStandaloneStrengthDay && (
                           <div
-                            data-testid="pushup-completed-day-banner"
+                            data-testid={
+                              isCompletedPullupDay
+                                ? 'pullup-completed-day-banner'
+                                : 'pushup-completed-day-banner'
+                            }
                             className="rounded-xl bg-emerald-50 dark:bg-emerald-950/35 border border-emerald-200 dark:border-emerald-800/70 px-3.5 py-2.5 flex items-center gap-2 text-xs font-semibold text-[#087F73] dark:text-[#7EE8DA]"
                           >
                             <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
@@ -1600,7 +1699,7 @@ export const PlansScreen: React.FC<PlansScreenProps> = ({
                         )}
                         <button
                           type="button"
-                          data-testid={isCompletedPushupDay ? 'view-completed-report-btn' : 'launch-workout-btn'}
+                          data-testid={isCompletedStandaloneStrengthDay ? 'view-completed-report-btn' : 'launch-workout-btn'}
                           onClick={() =>
                             onLaunchWorkout(
                               currentPlan,
@@ -1610,20 +1709,20 @@ export const PlansScreen: React.FC<PlansScreenProps> = ({
                             )
                           }
                           className={`w-full min-h-[46px] rounded-xl inline-flex items-center justify-center gap-2 text-sm font-semibold transition-colors ${
-                            isCompletedPushupDay
+                            isCompletedStandaloneStrengthDay
                               ? 'bg-[#087F73]/10 dark:bg-[#087F73]/20 border border-[#087F73]/30 text-[#087F73] dark:text-[#7EE8DA] hover:bg-[#087F73]/15'
                               : selectedCell.session!.completed && !matchesDraft
                                 ? 'border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
                                 : 'bg-[var(--kc-accent)] hover:bg-[var(--kc-accent-hover)] text-[var(--kc-accent-on)]'
                           }`}
                         >
-                          {isCompletedPushupDay ? (
+                          {isCompletedStandaloneStrengthDay ? (
                             <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
                           ) : (
                             <Play className="w-4 h-4 fill-current" aria-hidden="true" />
                           )}
                           <span>
-                            {isCompletedPushupDay
+                            {isCompletedStandaloneStrengthDay
                               ? 'View Completed Report'
                               : matchesDraft
                                 ? 'Resume Workout'
@@ -1668,7 +1767,7 @@ export const PlansScreen: React.FC<PlansScreenProps> = ({
                     Adaptive schedule not generated yet
                   </p>
                   <p>
-                    Week {selectedCell.weekNumber} will be built after Week {selectedCell.weekNumber - 1}&apos;s Sunday maximum strict push-up test (or after choosing to continue without a test result). No future workouts are pre-invented.
+                    Week {selectedCell.weekNumber} will be built after Week {selectedCell.weekNumber - 1}&apos;s Sunday maximum strict {goalLowerLabel} test (or after choosing to continue without a test result). No future workouts are pre-invented.
                   </p>
                 </div>
               ) : (

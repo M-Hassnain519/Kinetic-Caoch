@@ -12,6 +12,7 @@ import { AssessmentModal } from './screens/AssessmentModal';
 import { WorkoutScreen } from './screens/WorkoutScreen';
 import { getProgramDayForSession } from './lib/programDuration';
 import { isDraftForCompletedPushupDay } from './lib/pushupSession';
+import { isDraftForCompletedPullupDay } from './lib/pullupSession';
 import type { AppRoute, GoalId, PlanDay, TrainingPlan } from './types/fitness';
 
 const AppShell: React.FC = () => {
@@ -120,7 +121,10 @@ const AppShell: React.FC = () => {
 
   const handleResumeDraft = () => {
     if (!activeDraft) return;
-    if (isDraftForCompletedPushupDay(activeDraft, plans, workouts)) {
+    if (
+      isDraftForCompletedPushupDay(activeDraft, plans, workouts) ||
+      isDraftForCompletedPullupDay(activeDraft, plans, workouts)
+    ) {
       setActiveDraft(null);
       return;
     }

@@ -127,6 +127,47 @@ export function isPushupMainExercise(exerciseId: string): boolean {
   return PUSHUP_MAIN_ID_SET.has(exerciseId);
 }
 
+/**
+ * Approved Pull-up v2 adaptive exercise library (strictly 3 warm-ups + 6 main).
+ * Legacy Pull-up IDs (doorway-towel-row, scapular-pullup, inverted-row,
+ * band-assisted-pullup, chin-up) remain in EXERCISE_LIBRARY for legacy plans
+ * and other goals (Full Body, Carrying Angle), but are excluded from new v2 Pull-up plans.
+ */
+export const PULLUP_APPROVED_WARMUP_IDS: readonly string[] = [
+  'arm-swings',
+  'shoulder-shrugs',
+  'short-dead-hang',
+] as const;
+
+export const PULLUP_APPROVED_MAIN_IDS: readonly string[] = [
+  'strict-pullup',
+  'negative-pullup',
+  'dead-hang',
+  'top-hold-pullup',
+  'pause-negatives',
+  'explosive-pullup',
+] as const;
+
+export const PULLUP_APPROVED_EXERCISE_IDS: readonly string[] = [
+  ...PULLUP_APPROVED_WARMUP_IDS,
+  ...PULLUP_APPROVED_MAIN_IDS,
+] as const;
+
+export const PULLUP_ADVANCED_MAIN_IDS: readonly string[] = [
+  'explosive-pullup',
+] as const;
+
+const PULLUP_WARMUP_ID_SET = new Set<string>(PULLUP_APPROVED_WARMUP_IDS);
+const PULLUP_MAIN_ID_SET = new Set<string>(PULLUP_APPROVED_MAIN_IDS);
+
+export function isPullupWarmupExercise(exerciseId: string): boolean {
+  return PULLUP_WARMUP_ID_SET.has(exerciseId);
+}
+
+export function isPullupMainExercise(exerciseId: string): boolean {
+  return PULLUP_MAIN_ID_SET.has(exerciseId);
+}
+
 export const EXERCISE_LIBRARY: ExerciseItem[] = [
   // =========================================================
   // PUSH-UPS WARM-UP (Approved Push-up warm-up movements)
@@ -873,6 +914,160 @@ export const EXERCISE_LIBRARY: ExerciseItem[] = [
     ],
     safetyNotes: 'Build up gradually from hangs, rows, and negatives if you cannot do 3 strict reps yet.',
     defaultRepsLabel: '3–8 reps',
+  },
+  // Approved Pull-up v2 warm-ups (3)
+  {
+    id: 'arm-swings',
+    name: 'Arm Swings',
+    goalIds: ['pullups'],
+    primaryMuscles: ['Shoulders', 'Upper back', 'Lats', 'Chest'],
+    difficulty: 'beginner',
+    equipment: 'none',
+    equipmentLabel: 'Bodyweight',
+    category: 'mobility',
+    movementPattern: 'shoulder_control',
+    recommendedRestSeconds: 20,
+    prescriptionMode: 'time',
+    visualKey: 'img_mobility',
+    instructions: [
+      'Stand tall with feet hip-width apart and ribs stacked gently over your hips.',
+      'Swing both arms smoothly forward and overhead, then sweep back down alongside your hips.',
+      'Keep your torso quiet and gradually expand the range as your shoulders warm up.',
+    ],
+    techniqueCues: [
+      'Lead with smooth rhythm rather than throwing your arms behind your ears.',
+      'Keep shoulders relaxed down and breathe evenly through every sweep.',
+    ],
+    commonMistakes: [
+      'Arching your lower back sharply when arms reach overhead.',
+      'Shrugging the shoulders up toward your neck.',
+    ],
+    safetyNotes: 'Use a smaller overhead arc if you feel any pinching across the front of your shoulder.',
+    defaultRepsLabel: '30 sec',
+    isTimeBased: true,
+  },
+  {
+    id: 'shoulder-shrugs',
+    name: 'Shoulder Shrugs',
+    goalIds: ['pullups'],
+    primaryMuscles: ['Upper trapezius', 'Scapular stabilizers', 'Upper back'],
+    difficulty: 'beginner',
+    equipment: 'none',
+    equipmentLabel: 'Bodyweight',
+    category: 'mobility',
+    movementPattern: 'shoulder_control',
+    recommendedRestSeconds: 20,
+    prescriptionMode: 'reps',
+    visualKey: 'img_mobility',
+    instructions: [
+      'Stand tall with arms hanging long and relaxed at your sides.',
+      'Draw both shoulders straight up toward your ears smoothly and hold for 1 second.',
+      'Lower your shoulders slowly down away from your ears to settle your upper back.',
+    ],
+    techniqueCues: [
+      'Move straight up and straight down — avoid rolling the shoulders forcefully.',
+      'Exhale as you depress your shoulder blades to prime pulling posture.',
+    ],
+    commonMistakes: [
+      'Jutting the chin forward as the shoulders rise.',
+      'Dropping the shoulders down abruptly instead of lowering smoothly.',
+    ],
+    safetyNotes: 'Keep range smooth and pain-free to warm the neck, traps, and shoulder girdle.',
+    defaultRepsLabel: '10–12 reps',
+  },
+  {
+    id: 'short-dead-hang',
+    name: 'Short Dead Hang',
+    goalIds: ['pullups'],
+    primaryMuscles: ['Grip & forearms', 'Shoulder stabilizers', 'Lats'],
+    difficulty: 'beginner',
+    equipment: 'pullup_bar',
+    equipmentLabel: 'Pull-up bar',
+    requiredEquipment: ['pullup_bar'],
+    category: 'pull',
+    movementPattern: 'grip_hang',
+    recommendedRestSeconds: 30,
+    prescriptionMode: 'time',
+    visualKey: 'svg_dead_hang',
+    instructions: [
+      'Grip the bar firmly at slightly wider than shoulder width.',
+      'Step gently off your support into a light, straight-arm hang for 10 to 15 seconds.',
+      'Keep your shoulders gently engaged down and stop well before grip fatigue.',
+    ],
+    techniqueCues: [
+      'Strictly a brief warm-up hang — save heavy grip endurance for the main workout.',
+      'Breathe slowly and step down smoothly when the timer finishes.',
+    ],
+    commonMistakes: [
+      'Turning this warm-up into a maximal grip failure hold.',
+      'Dropping off the bar hard onto flat feet.',
+    ],
+    safetyNotes: 'Keep holds submaximal (10–15 sec) and step down with control.',
+    defaultRepsLabel: '10–15 sec',
+    isTimeBased: true,
+  },
+  // Approved Pull-up v2 main additions (2)
+  {
+    id: 'pause-negatives',
+    name: 'Pause Negatives',
+    goalIds: ['pullups'],
+    primaryMuscles: ['Lats', 'Biceps', 'Upper back', 'Forearms'],
+    difficulty: 'intermediate',
+    equipment: 'pullup_bar',
+    equipmentLabel: 'Pull-up bar + step',
+    requiredEquipment: ['pullup_bar'],
+    category: 'pull',
+    movementPattern: 'vertical_pull',
+    prerequisites: ['dead-hang', 'negative-pullup'],
+    recommendedRestSeconds: 120,
+    prescriptionMode: 'reps',
+    visualKey: 'img_pullup',
+    instructions: [
+      'Use a sturdy step to start with your chin cleanly over the pull-up bar.',
+      'Hold steady at the top for 2 seconds with shoulders down and elbows tucked.',
+      'Lower halfway (90° elbow bend), pause cleanly for 2 seconds, then lower to straight arms.',
+    ],
+    techniqueCues: [
+      'Stay rigid and still during every pause — resist drifting straight down.',
+      'End the set as soon as you cannot hold the mid-range pause with control.',
+    ],
+    commonMistakes: [
+      'Skipping the mid-range pause and dropping rapidly through the bottom half.',
+      'Performing too many pause reps and provoking heavy elbow soreness.',
+    ],
+    safetyNotes: 'Keep total reps low (2–4 reps per set) with generous rest and stop before form breaks.',
+    defaultRepsLabel: '2–3 reps (2s pauses)',
+  },
+  {
+    id: 'explosive-pullup',
+    name: 'Fast / Explosive Pull-ups',
+    goalIds: ['pullups'],
+    primaryMuscles: ['Latissimus dorsi', 'Upper back', 'Biceps', 'Core'],
+    difficulty: 'advanced',
+    equipment: 'pullup_bar',
+    equipmentLabel: 'Pull-up bar',
+    requiredEquipment: ['pullup_bar'],
+    category: 'pull',
+    movementPattern: 'vertical_pull',
+    prerequisites: ['strict-pullup', 'pause-negatives'],
+    recommendedRestSeconds: 120,
+    prescriptionMode: 'reps',
+    visualKey: 'img_pullup',
+    instructions: [
+      'Start from a dead-still straight-arm hang with shoulders actively set.',
+      'Pull powerfully with maximum bar speed until upper chest or collarbone approaches the bar.',
+      'Lower smoothly and quietly back to straight arms before resetting for the next rep.',
+    ],
+    techniqueCues: [
+      'Advanced users only: stop the set immediately when rep speed slows noticeably.',
+      'Use strict back-and-arm drive — never swing or kip with the hips or legs.',
+    ],
+    commonMistakes: [
+      'Grinding out slow fatigued reps instead of stopping while crisp and fast.',
+      'Using momentum kicks or failing to return to straight arms.',
+    ],
+    safetyNotes: 'Reserved for athletes with strong strict pull-up control (8+ consecutive strict reps). Avoid if elbows or shoulders feel tender.',
+    defaultRepsLabel: '2–4 crisp reps',
   },
 
   // =========================================================
@@ -1738,24 +1933,15 @@ export function resolveAvailableExercisesForPlan(params: {
     basePool = PUSHUP_APPROVED_EXERCISE_IDS.map((id) => getExerciseById(id)).filter(
       (ex): ex is ExerciseItem => Boolean(ex),
     );
+  } else if (params.goalId === 'pullups') {
+    // New Pull-up v2 adaptive plans strictly use the 9 approved exercises (3 warm-ups + 6 main).
+    // Legacy Pull-up entries stay in EXERCISE_LIBRARY for legacy plans & other goals.
+    return PULLUP_APPROVED_EXERCISE_IDS.map((id) => getExerciseById(id)).filter(
+      (ex): ex is ExerciseItem => Boolean(ex),
+    );
   } else {
     basePool = getExercisesForGoal(params.goalId);
   }
 
-  const filtered = filterExercisesByEquipment(basePool, params.selectedEquipment);
-  // Guarantee a usable pool even when e.g. user selected Pull-ups with "no bar yet"
-  if (filtered.length < 3 && params.goalId === 'pullups') {
-    const extras = ['doorway-towel-row', 'thoracic-open-book', 'scapular-pushup', 'superman-hold']
-      .map((id) => getExerciseById(id))
-      .filter((ex): ex is ExerciseItem => Boolean(ex))
-      .filter((ex) => canPerformExerciseWithEquipment(ex, params.selectedEquipment));
-    const seen = new Set(filtered.map((e) => e.id));
-    for (const ex of extras) {
-      if (!seen.has(ex.id)) {
-        filtered.push(ex);
-        seen.add(ex.id);
-      }
-    }
-  }
-  return filtered;
+  return filterExercisesByEquipment(basePool, params.selectedEquipment);
 }

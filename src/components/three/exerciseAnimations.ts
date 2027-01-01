@@ -541,6 +541,106 @@ function posePushupBase(
 }
 
 /** Vertical hanging / pull-up helper */
+/** Zero-GC exact 2-bone IK solver locking the athlete's hands onto the overhead Pull-up bar. */
+function solveArmIKToBar(
+  rig: HumanRig,
+  arm: HumanRig['leftArm'],
+  sign: 1 | -1,
+  targetWristWorld: THREE.Vector3,
+  elbowPoleWorld: THREE.Vector3,
+  underhand: boolean,
+): number {
+  const L1 = rig.dims.upperArmLen;
+  const L2 = rig.dims.forearmLen;
+
+  arm.scapula.updateWorldMatrix(true, false);
+  arm.scapula.getWorldPosition(_ikShoulder);
+
+  _ikToWrist.subVectors(targetWristWorld, _ikShoulder);
+  const rawDist = _ikToWrist.length();
+  const minDist = Math.abs(L1 - L2) + 0.02;
+  const maxDist = L1 + L2 - 0.003;
+  const d = THREE.MathUtils.clamp(rawDist, minDist, maxDist);
+
+  if (rawDist > 1e-5) {
+    _ikU.copy(_ikToWrist).multiplyScalar(1 / rawDist);
+  } else {
+    _ikU.set(0, 1, 0);
+  }
+
+  // Orthogonalize elbow pole vector against shoulder-to-wrist axis
+  const poleDot = elbowPoleWorld.dot(_ikU);
+  _ikPole.copy(elbowPoleWorld).addScaledVector(_ikU, -poleDot);
+  if (_ikPole.lengthSq() < 1e-6) {
+    _ikPole.set(sign * 0.55, -0.78, 0.28);
+    _ikPole.addScaledVector(_ikU, -_ikPole.dot(_ikU));
+  }
+  _ikPole.normalize();
+
+  // Law of cosines for exact elbow joint position
+  const cosAlpha = THREE.MathUtils.clamp(
+    (L1 * L1 + d * d - L2 * L2) / (2 * L1 * d),
+    -1,
+    1,
+  );
+  const sinAlpha = Math.sqrt(Math.max(0, 1 - cosAlpha * cosAlpha));
+  _ikElbow
+    .copy(_ikShoulder)
+    .addScaledVector(_ikU, L1 * cosAlpha)
+    .addScaledVector(_ikPole, L1 * sinAlpha);
+
+  _ikUpperDir.subVectors(_ikElbow, _ikShoulder).normalize();
+  _ikForeDir.subVectors(targetWristWorld, _ikElbow);
+  if (_ikForeDir.lengthSq() < 1e-8) {
+    _ikForeDir.copy(_ikUpperDir);
+  } else {
+    _ikForeDir.normalize();
+  }
+
+  // Bone rest axis is -Y; elbow.rotation.x = -bend flexes forearm toward local +Z
+  _ikY.copy(_ikUpperDir).negate();
+  _ikZ.copy(_ikForeDir).addScaledVector(_ikY, -_ikForeDir.dot(_ikY));
+  if (_ikZ.lengthSq() < 1e-6) {
+    _ikZ.copy(_ikPole).negate();
+    _ikZ.addScaledVector(_ikY, -_ikZ.dot(_ikY));
+  }
+  _ikZ.normalize();
+  _ikX.crossVectors(_ikY, _ikZ).normalize();
+  _ikZ.crossVectors(_ikX, _ikY).normalize();
+
+  _ikMat.makeBasis(_ikX, _ikY, _ikZ);
+  _ikQTarget.setFromRotationMatrix(_ikMat);
+  arm.scapula.getWorldQuaternion(_ikQParentInv).invert();
+  arm.shoulder.quaternion.copy(_ikQParentInv).multiply(_ikQTarget);
+
+  const elbowBend = Math.acos(THREE.MathUtils.clamp(_ikUpperDir.dot(_ikForeDir), -1, 1));
+  arm.elbow.rotation.set(-elbowBend, 0, 0);
+
+  // Align hand palm cleanly around the horizontal bar cylinder (x-axis)
+  if (!underhand) {
+    // Overhand grip: fingers curl up & over bar; thumbs point inward toward midline
+    _ikWY.set(0, -0.92, -0.39).normalize();
+    _ikWZ.set(-sign, 0, 0);
+    _ikWX.crossVectors(_ikWY, _ikWZ).normalize();
+  } else {
+    // Underhand chin-up grip: palms face athlete (-Z); thumbs point outward
+    _ikWY.set(0, -0.92, 0.39).normalize();
+    _ikWZ.set(sign, 0, 0);
+    _ikWX.crossVectors(_ikWY, _ikWZ).normalize();
+  }
+  _ikMat.makeBasis(_ikWX, _ikWY, _ikWZ);
+  _ikQTarget.setFromRotationMatrix(_ikMat);
+  arm.elbow.updateWorldMatrix(true, false);
+  arm.elbow.getWorldQuaternion(_ikQParentInv).invert();
+  arm.wrist.quaternion.copy(_ikQParentInv).multiply(_ikQTarget);
+
+  return elbowBend;
+}
+
+const _barWristTarget = new THREE.Vector3();
+const _barElbowPole = new THREE.Vector3();
+
+/** Pull-up helper: exact bar-locked 2-bone arm IK with clean scapular & chin clearance */
 function posePullupHang(
   rig: HumanRig,
   tPull: number,
@@ -553,72 +653,99 @@ function posePullupHang(
 ) {
   const { root, pelvis, lumbar, thoracic, neck, head, leftArm, rightArm, leftLeg, rightLeg } = rig;
   const barY = 2.12;
-  const gripWidth = options.underhand ? 0.24 : 0.36;
+  const underhand = Boolean(options.underhand);
+  const gripHalfWidth = underhand ? 0.23 : 0.28;
+  const wristY = barY - 0.036; // Palm wraps bar center (y=2.12, r=0.02)
+  const wristZ = underhand ? 0.012 : -0.012;
 
-  // Height of hands stay locked near barY while torso rises cleanly toward bar
-  const verticalLift = options.scapularOnly
-    ? (options.scapDepress ?? 0) * 0.068
-    : tPull * 0.44;
-  const basePelvisY = barY - 1.0 - 0.05; // Straight-arm hang pelvis height
+  const clampedPull = THREE.MathUtils.clamp(tPull, 0, 1.08);
+  const dScap = options.scapularOnly
+    ? THREE.MathUtils.clamp(options.scapDepress ?? 0, 0, 1)
+    : THREE.MathUtils.clamp(clampedPull, 0, 1);
 
-  root.position.set(0, basePelvisY + verticalLift - rig.dims.pelvisHeight, 0);
+  // Straight-arm hang shoulderY sits 0.530m below wristY (comfortably inside 0.547m max reach -> <1mm bar lock!)
+  const hangShoulderY = wristY - 0.530;
+  const topLift = options.scapularOnly
+    ? dScap * 0.056
+    : THREE.MathUtils.lerp(0, 0.435, clampedPull);
+  const shoulderY = hangShoulderY + topLift;
+  // Subtle backward body offset keeps chin & face cleanly in front of bar path during ascent
+  const bodyZ = options.scapularOnly
+    ? -0.03
+    : THREE.MathUtils.lerp(-0.035, -0.105, Math.min(1, clampedPull));
+
+  const D_PELVIS_TO_SHOULDER = 0.068 + (options.scapularOnly ? 0.388 - dScap * 0.054 : 0.38 - Math.min(1, clampedPull) * 0.044);
+  const pelvisY = shoulderY - D_PELVIS_TO_SHOULDER;
+
+  root.rotation.set(0, 0, 0);
+  root.position.set(0, pelvisY - rig.dims.pelvisHeight, bodyZ);
   pelvis.position.set(0, rig.dims.pelvisHeight, 0);
 
-  // Subtle backward chest lean at top so chin genuinely clears bar cleanly
-  const leanBack = options.scapularOnly ? 0 : tPull * -0.18;
-  lumbar.rotation.set(leanBack * 0.5, 0, 0);
-  thoracic.rotation.set(leanBack * 0.5, 0, 0);
-  neck.rotation.set(options.scapularOnly ? -0.15 : -0.22, 0, 0);
-  head.rotation.set(0.05, 0, 0);
+  // Subtle thoracic extension & gaze slightly upward at top so chin clearly clears the bar
+  const leanBack = options.scapularOnly ? 0 : Math.min(1, clampedPull) * -0.16;
+  lumbar.rotation.set(leanBack * 0.45, 0, 0);
+  thoracic.rotation.set(leanBack * 0.55, 0, 0);
+  neck.rotation.set(options.scapularOnly ? -0.1 : THREE.MathUtils.lerp(-0.1, -0.22, Math.min(1, clampedPull)), 0, 0);
+  head.rotation.set(0.06, 0, 0);
 
-  // Slight hollow-body legs crossed softly at bottom
-  leftLeg.hip.rotation.set(0.05, 0, 0.04);
-  rightLeg.hip.rotation.set(0.05, 0, -0.04);
-  leftLeg.knee.rotation.set(options.bandAssist ? 0.04 : 0.38, 0, 0);
-  rightLeg.knee.rotation.set(options.bandAssist ? 0.38 : 0.44, 0, 0);
-  leftLeg.foot.ankle.rotation.set(0.35, 0, 0);
-  rightLeg.foot.ankle.rotation.set(0.35, 0, 0);
+  // Calm hollow-body lower limbs clear of the floor and step box
+  const legBend = options.bandAssist ? 0.04 : 0.36;
+  leftLeg.hip.rotation.set(options.scapularOnly ? 0.03 : 0.06, 0, 0.04);
+  rightLeg.hip.rotation.set(options.scapularOnly ? 0.03 : 0.06, 0, -0.04);
+  leftLeg.knee.rotation.set(legBend, 0, 0);
+  rightLeg.knee.rotation.set(options.bandAssist ? 0.38 : legBend + 0.06, 0, 0);
+  leftLeg.foot.ankle.rotation.set(0.32, 0, 0);
+  rightLeg.foot.ankle.rotation.set(0.32, 0, 0);
 
-  if (options.scapularOnly) {
-    // CRITICAL BIOMECHANICS: Straight elbows (~0.04 rad), visible scapular elevation/depression!
-    const d = options.scapDepress ?? 0; // 0 = passive shrug up, 1 = active depressed down
-    for (const [arm, sign] of [
-      [leftArm, 1],
-      [rightArm, -1],
-    ] as const) {
-      arm.scapula.position.set(
-        sign * (rig.dims.shoulderHalfWidth - d * 0.014),
-        0.39 - d * 0.055,
-        -0.005,
-      );
-      arm.scapulaPlate.position.set(
-        -sign * (0.095 - d * 0.028),
-        -0.02 - d * 0.045,
-        -0.105,
-      );
-      arm.shoulder.rotation.set(-Math.PI + 0.08, 0, sign * 0.22);
-      arm.elbow.rotation.set(-0.04, 0, 0);
-      arm.wrist.rotation.set(0.25, 0, 0);
-    }
-    return;
-  }
-
-  // True pulling arm flexion: elbows drive down and forward as body ascends
-  const elbowBend = THREE.MathUtils.lerp(0.08, 1.88, tPull);
-  const shPitch = THREE.MathUtils.lerp(-Math.PI + 0.05, -1.78, tPull);
-  const shAbduct = THREE.MathUtils.lerp(gripWidth * 0.58, options.underhand ? 0.24 : 0.72, tPull);
   for (const [arm, sign] of [
     [leftArm, 1],
     [rightArm, -1],
   ] as const) {
-    arm.scapula.position.set(
-      sign * (rig.dims.shoulderHalfWidth - tPull * 0.015),
-      0.38 - tPull * 0.045,
-      -0.005,
-    );
-    arm.shoulder.rotation.set(shPitch, options.underhand ? sign * -0.15 : 0, sign * shAbduct);
-    arm.elbow.rotation.set(-elbowBend, 0, 0);
-    arm.wrist.rotation.set(0.35, options.underhand ? Math.PI : 0, 0);
+    if (options.scapularOnly) {
+      arm.scapula.position.set(
+        sign * (rig.dims.shoulderHalfWidth - dScap * 0.014),
+        0.388 - dScap * 0.054,
+        -0.005,
+      );
+      arm.scapulaPlate.position.set(
+        -sign * (0.098 - dScap * 0.026),
+        -0.02 - dScap * 0.044,
+        -0.102,
+      );
+    } else {
+      arm.scapula.position.set(
+        sign * (rig.dims.shoulderHalfWidth - dScap * 0.016),
+        0.38 - dScap * 0.044,
+        -0.005,
+      );
+      arm.scapulaPlate.position.set(
+        -sign * (0.098 - dScap * 0.028),
+        -0.02 - dScap * 0.04,
+        -0.102,
+      );
+    }
+  }
+
+  root.updateMatrixWorld(true);
+
+  for (const [arm, sign] of [
+    [leftArm, 1],
+    [rightArm, -1],
+  ] as const) {
+    _barWristTarget.set(sign * gripHalfWidth, wristY, wristZ);
+    if (options.scapularOnly) {
+      _barElbowPole.set(sign * 0.4, -0.78, -0.2);
+    } else if (underhand) {
+      _barElbowPole.set(sign * 0.24, -0.82, 0.52);
+    } else {
+      // Natural pulling line: elbows drive down, outward, and slightly forward
+      _barElbowPole.set(
+        sign * THREE.MathUtils.lerp(0.45, 0.58, Math.min(1, clampedPull)),
+        -0.78,
+        THREE.MathUtils.lerp(0.15, 0.34, Math.min(1, clampedPull)),
+      );
+    }
+    solveArmIKToBar(rig, arm, sign, _barWristTarget, _barElbowPole, underhand);
   }
 }
 
@@ -728,8 +855,7 @@ export function applyExercisePose(
       break;
     }
     case 'dead-hang':
-      posePullupHang(rig, 0.0 + breath * 0.02);
-      thoracic.rotation.x += breath * 0.02;
+      posePullupHang(rig, 0.02 + breath * 0.018);
       phaseLabel = breath > 0 ? 'Breathe in · calm hang' : 'Breathe out · firm grip';
       highlightIntensity = 0.4 + 0.25 * (breath * 0.5 + 0.5);
       break;
@@ -781,6 +907,109 @@ export function applyExercisePose(
       posePullupHang(rig, wave);
       phaseLabel = wave > 0.5 ? 'Pull chest toward bar' : 'Controlled straight hang';
       break;
+    case 'arm-swings': {
+      // Standing tall; both arms swing smoothly from behind hips (-Z) forward & overhead (+Z -> up)
+      const swing = wave; // 0 = back sweep, 1 = high overhead reach
+      const shW = rig.dims.shoulderHalfWidth;
+      pelvis.position.set(0, rig.dims.pelvisHeight, 0);
+      lumbar.rotation.set(THREE.MathUtils.lerp(0.03, -0.02, swing), 0, 0);
+      thoracic.rotation.set(THREE.MathUtils.lerp(0.02, -0.05, swing), 0, 0);
+      leftLeg.hip.rotation.set(0, 0, 0.07);
+      rightLeg.hip.rotation.set(0, 0, -0.07);
+      const pitch = THREE.MathUtils.lerp(0.55, -2.55, swing);
+      leftArm.shoulder.rotation.set(pitch, 0, 0.14);
+      rightArm.shoulder.rotation.set(pitch, 0, -0.14);
+      leftArm.elbow.rotation.set(-0.14, 0, 0);
+      rightArm.elbow.rotation.set(-0.14, 0, 0);
+      leftArm.scapula.position.set(shW, 0.365 + swing * 0.018, -0.005);
+      rightArm.scapula.position.set(-shW, 0.365 + swing * 0.018, -0.005);
+      highlightIntensity = 0.4 + 0.5 * swing;
+      phaseLabel = swing > 0.5 ? 'Sweep overhead · ribs stacked' : 'Swing arms gently back';
+      break;
+    }
+    case 'shoulder-shrugs': {
+      // Standing tall, arms long at sides; scapulae elevate vertically, pause briefly, and depress cleanly
+      let elevate = 0;
+      if (p < 0.32) elevate = smooth(p / 0.32);
+      else if (p < 0.52) elevate = 1;
+      else if (p < 0.88) elevate = 1 - smooth((p - 0.52) / 0.36);
+      else elevate = 0;
+      const shW = rig.dims.shoulderHalfWidth;
+      pelvis.position.set(0, rig.dims.pelvisHeight, 0);
+      lumbar.rotation.set(breath * 0.012, 0, 0);
+      leftLeg.hip.rotation.set(0, 0, 0.07);
+      rightLeg.hip.rotation.set(0, 0, -0.07);
+      const yLift = 0.355 + elevate * 0.055;
+      leftArm.scapula.position.set(shW - elevate * 0.008, yLift, -0.005);
+      rightArm.scapula.position.set(-shW + elevate * 0.008, yLift, -0.005);
+      leftArm.scapulaPlate.position.set(-0.095, -0.02 + elevate * 0.045, -0.105);
+      rightArm.scapulaPlate.position.set(0.095, -0.02 + elevate * 0.045, -0.105);
+      leftArm.shoulder.rotation.set(0.02, 0, 0.08);
+      rightArm.shoulder.rotation.set(0.02, 0, -0.08);
+      leftArm.elbow.rotation.set(-0.08, 0, 0);
+      rightArm.elbow.rotation.set(-0.08, 0, 0);
+      highlightIntensity = 0.45 + 0.55 * elevate;
+      phaseLabel =
+        p >= 0.32 && p < 0.52
+          ? 'Hold top · neck relaxed'
+          : p < 0.32
+            ? 'Lift shoulders smoothly'
+            : 'Lower blades away from ears';
+      break;
+    }
+    case 'short-dead-hang': {
+      // Submaximal active hang: slight scapular depression so shoulders stay organized
+      const dep = 0.55 + breath * 0.12;
+      posePullupHang(rig, 0.0, { scapularOnly: true, scapDepress: dep });
+      phaseLabel = 'Warm-up hang · stay fresh';
+      highlightIntensity = 0.45 + 0.2 * (breath * 0.5 + 0.5);
+      break;
+    }
+    case 'pause-negatives': {
+      // 0..0.18 top hold (1.0), 0.18..0.38 lower to mid (0.52), 0.38..0.60 pause mid (0.52),
+      // 0.60..0.82 lower to hang (0.0), 0.82..1.0 step reset back to top
+      let tPull = 1.0;
+      if (p < 0.18) {
+        tPull = 1.0;
+        phaseLabel = 'Hold chin over bar (2s)';
+      } else if (p < 0.38) {
+        tPull = THREE.MathUtils.lerp(1.0, 0.52, smooth((p - 0.18) / 0.2));
+        phaseLabel = 'Lower slowly to mid-range';
+      } else if (p < 0.6) {
+        tPull = 0.52;
+        phaseLabel = 'Pause steady at 90° (2s)';
+      } else if (p < 0.82) {
+        tPull = THREE.MathUtils.lerp(0.52, 0.0, smooth((p - 0.6) / 0.22));
+        phaseLabel = 'Controlled lower to hang';
+      } else {
+        tPull = smooth((p - 0.82) / 0.18);
+        phaseLabel = 'Step & reset at top';
+      }
+      posePullupHang(rig, tPull);
+      highlightIntensity = p >= 0.38 && p < 0.6 ? 0.95 : 0.4 + 0.45 * tPull;
+      break;
+    }
+    case 'explosive-pullup': {
+      // Fast explosive ascent (0..0.24) slightly higher pull (1.08), brief crest (0.24..0.34), controlled lower (0.34..0.85), brief hang reset
+      let tPull = 0;
+      if (p < 0.24) {
+        const u = p / 0.24;
+        tPull = Math.min(1.06, (1 - Math.pow(1 - u, 2.4)) * 1.06);
+        phaseLabel = 'Explode chest to bar';
+      } else if (p < 0.34) {
+        tPull = 1.06;
+        phaseLabel = 'Peak clearance · stay strict';
+      } else if (p < 0.84) {
+        tPull = THREE.MathUtils.lerp(1.06, 0.0, smooth((p - 0.34) / 0.5));
+        phaseLabel = 'Controlled lower to hang';
+      } else {
+        tPull = 0.0;
+        phaseLabel = 'Set shoulders · reset';
+      }
+      posePullupHang(rig, tPull);
+      highlightIntensity = Math.min(1, tPull);
+      break;
+    }
 
     // ── 3. LOWER BODY & BALANCE (10) ────────────────────────────
     case 'bodyweight-squat':

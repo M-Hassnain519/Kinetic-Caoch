@@ -23,6 +23,7 @@ import {
   type LaunchPermissionResult,
 } from '../lib/progressionRules';
 import { isWeeklyAdaptivePushupPlan, PUSHUP_TOTAL_WEEKS } from '../lib/pushupWeekly';
+import { isWeeklyAdaptivePullupPlan, PULLUP_TOTAL_WEEKS } from '../lib/pullupWeekly';
 import {
   findCompletedPushupSessionLog,
   getPushupOnlyPlanIds,
@@ -33,6 +34,16 @@ import {
   isPushupOnlyPlan,
   reconcilePushupPlanCompletion,
 } from '../lib/pushupSession';
+import {
+  findCompletedPullupSessionLog,
+  getPullupOnlyPlanIds,
+  getPullupPartialLogId,
+  getPullupStableLogId,
+  isDraftForCompletedPullupDay,
+  isPullupDayCompleted,
+  isPullupOnlyPlan,
+  reconcilePullupPlanCompletion,
+} from '../lib/pullupSession';
 import {
   enqueueSyncOp,
   flushSyncQueue,
@@ -175,16 +186,20 @@ function reconcilePushupSnapshot(
 } {
   const dedupedPlans = deduplicatePlans(rawPlans);
   const pushupOnlyPlanIds = getPushupOnlyPlanIds(dedupedPlans);
-  const dedupedWorkouts = deduplicateWorkouts(rawWorkouts, pushupOnlyPlanIds);
+  const pullupOnlyPlanIds = getPullupOnlyPlanIds(dedupedPlans);
+  const dedupedWorkouts = deduplicateWorkouts(rawWorkouts, pushupOnlyPlanIds, pullupOnlyPlanIds);
 
   let plansReconciled = false;
   const reconciledPlans = dedupedPlans.map((plan) => {
-    const res = reconcilePushupPlanCompletion(plan, dedupedWorkouts);
-    if (res.changed) plansReconciled = true;
-    return res.plan;
+    const pushupRes = reconcilePushupPlanCompletion(plan, dedupedWorkouts);
+    const pullupRes = reconcilePullupPlanCompletion(pushupRes.plan, dedupedWorkouts);
+    if (pushupRes.changed || pullupRes.changed) plansReconciled = true;
+    return pullupRes.plan;
   });
 
-  const draftCleared = isDraftForCompletedPushupDay(rawDraft, reconciledPlans, dedupedWorkouts);
+  const draftCleared =
+    isDraftForCompletedPushupDay(rawDraft, reconciledPlans, dedupedWorkouts) ||
+    isDraftForCompletedPullupDay(rawDraft, reconciledPlans, dedupedWorkouts);
   return {
     plans: reconciledPlans,
     workouts: dedupedWorkouts,
@@ -440,22 +455,32 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (activeUserRef.current?.uid !== uid) return;
 
         setCloudProfileExists(cloudProfile !== null);
+        const dedupedCloudPlans = deduplicatePlans(cloudPlans);
         const cloudSnapshot = {
           profile: cloudProfile || { ...DEFAULT_PROFILE, email: signedInUser.email || '' },
           assessments: deduplicateAssessments(cloudAssessments),
-          plans: deduplicatePlans(cloudPlans),
-          workouts: deduplicateWorkouts(cloudWorkouts),
+          plans: dedupedCloudPlans,
+          workouts: deduplicateWorkouts(
+            cloudWorkouts,
+            getPushupOnlyPlanIds(dedupedCloudPlans),
+            getPullupOnlyPlanIds(dedupedCloudPlans),
+          ),
           notifications: cloudNotifications,
         };
 
         // 3. Detect & safely merge any Guest Mode data without overwriting existing cloud data
         const hasGuest = localStore.hasGuestData();
         if (hasGuest) {
+          const dedupedGuestPlans = deduplicatePlans(localStore.getPlans('guest'));
           const guestSnapshot = {
             profile: localStore.getProfile('guest'),
             assessments: deduplicateAssessments(localStore.getAssessments('guest')),
-            plans: deduplicatePlans(localStore.getPlans('guest')),
-            workouts: deduplicateWorkouts(localStore.getWorkouts('guest')),
+            plans: dedupedGuestPlans,
+            workouts: deduplicateWorkouts(
+              localStore.getWorkouts('guest'),
+              getPushupOnlyPlanIds(dedupedGuestPlans),
+              getPullupOnlyPlanIds(dedupedGuestPlans),
+            ),
             notifications: localStore.getNotifications('guest'),
           };
           const guestModifiedProfile = localStore.isGuestProfileModified();
@@ -574,7 +599,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 nextPlans = nextPlans.filter((p) => sanitizeDocId(p.id) !== sanitizeDocId(op.entityId));
               }
               if (op.type === 'workout_add') {
-                nextWorkouts = deduplicateWorkouts([op.payload, ...nextWorkouts]);
+                nextWorkouts = deduplicateWorkouts(
+                  [op.payload, ...nextWorkouts],
+                  getPushupOnlyPlanIds(nextPlans),
+                  getPullupOnlyPlanIds(nextPlans),
+                );
               }
               if (op.type === 'notification_add') {
                 if (!nextNotifications.some((n) => sanitizeDocId(n.id) === sanitizeDocId(op.entityId))) {
@@ -984,6 +1013,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
 
       const isPushupTarget = isPushupOnlyPlan(targetPlan);
+      const isPullupTarget = isPullupOnlyPlan(targetPlan);
       // Authoritative completed-day immutability guard for Push-up-only plans:
       // Once a Push-up day is completed, never create a second session or overwrite its report.
       if (isPushupTarget && isPushupDayCompleted(targetPlan, weekNumber, dayId, workoutsRef.current)) {
@@ -1010,9 +1040,37 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return;
       }
 
+      // Authoritative completed-day immutability guard for Pull-up-only plans:
+      // Once a Pull-up day is completed, never create a second session or overwrite its report.
+      if (isPullupTarget && isPullupDayCompleted(targetPlan, weekNumber, dayId, workoutsRef.current)) {
+        const existingLog = findCompletedPullupSessionLog(
+          workoutsRef.current,
+          cleanTargetPlanId,
+          weekNumber,
+          dayId,
+        );
+        if (existingLog && targetPlan) {
+          const reconciled = reconcilePullupPlanCompletion(targetPlan, workoutsRef.current);
+          if (reconciled.changed) {
+            const updatedPlans = plansRef.current.map((p) =>
+              sanitizeDocId(p.id) === cleanTargetPlanId ? reconciled.plan : p,
+            );
+            plansRef.current = updatedPlans;
+            setPlans(updatedPlans);
+            localStore.savePlans(updatedPlans, scope);
+          }
+        }
+        setActiveDraftState(null);
+        localStore.saveWorkoutDraft(null, scope);
+        return;
+      }
+
       const rawFullCompletion = isWorkoutLogFullCompletion(log);
       const stablePushupLogId = isPushupTarget
         ? getPushupStableLogId(cleanTargetPlanId, weekNumber, dayId)
+        : '';
+      const stablePullupLogId = isPullupTarget
+        ? getPullupStableLogId(cleanTargetPlanId, weekNumber, dayId)
         : '';
       const resolvedLogId = isPushupTarget
         ? rawFullCompletion
@@ -1020,7 +1078,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           : sanitizeDocId(log.id) === stablePushupLogId
             ? getPushupPartialLogId(cleanTargetPlanId, weekNumber, dayId)
             : sanitizeDocId(log.id)
-        : sanitizeDocId(log.id);
+        : isPullupTarget
+          ? rawFullCompletion
+            ? stablePullupLogId
+            : sanitizeDocId(log.id) === stablePullupLogId
+              ? getPullupPartialLogId(cleanTargetPlanId, weekNumber, dayId)
+              : sanitizeDocId(log.id)
+          : sanitizeDocId(log.id);
 
       const cleanLog: WorkoutLog = {
         ...log,
@@ -1049,9 +1113,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const isFullCompletion = isWorkoutLogFullCompletion(cleanLog);
 
       const pushupOnlyPlanIds = getPushupOnlyPlanIds(plansRef.current);
+      const pullupOnlyPlanIds = getPullupOnlyPlanIds(plansRef.current);
       const nextWorkouts = deduplicateWorkouts(
         [cleanLog, ...workoutsRef.current],
         pushupOnlyPlanIds,
+        pullupOnlyPlanIds,
       );
       workoutsRef.current = nextWorkouts;
       setWorkouts(nextWorkouts);
@@ -1123,16 +1189,30 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               days,
             };
           }
+          if (weekTestRecorded && w.adaptivePullup) {
+            return {
+              ...w,
+              adaptivePullup: {
+                ...w.adaptivePullup,
+                achievedMaxReps: Math.max(0, Math.round(options!.recordedTestMaxReps!)),
+                testStatus: 'completed' as const,
+              },
+              days,
+            };
+          }
           return { ...w, days };
         });
 
         if (!planChanged) return p;
         const isAdaptivePushup = isWeeklyAdaptivePushupPlan({ ...p, weeks });
+        const isAdaptivePullup = isWeeklyAdaptivePullupPlan({ ...p, weeks });
+        const isAdaptive4Week = isAdaptivePushup || isAdaptivePullup;
+        const totalRequiredWeeks = isAdaptivePullup ? PULLUP_TOTAL_WEEKS : PUSHUP_TOTAL_WEEKS;
         const allDone =
           weeks.length > 0 &&
-          (!isAdaptivePushup || weeks.length >= PUSHUP_TOTAL_WEEKS) &&
+          (!isAdaptive4Week || weeks.length >= totalRequiredWeeks) &&
           weeks.every((w) =>
-            w.days.every((d) => d.completed || (isAdaptivePushup && Boolean(d.testSkipped))),
+            w.days.every((d) => d.completed || (isAdaptive4Week && Boolean(d.testSkipped))),
           );
         const nextPlan: TrainingPlan = {
           ...p,
@@ -1406,8 +1486,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const cleanPlanId = sanitizeDocId(draft.planId);
       const targetPlan = plansRef.current.find((p) => sanitizeDocId(p.id) === cleanPlanId);
       if (targetPlan) {
-        if (isPushupOnlyPlan(targetPlan) && isPushupDayCompleted(targetPlan, draft.weekNumber, draft.dayId, workoutsRef.current)) {
-          // Never allow creating or persisting an active draft for an already-completed Push-up day
+        if (
+          (isPushupOnlyPlan(targetPlan) && isPushupDayCompleted(targetPlan, draft.weekNumber, draft.dayId, workoutsRef.current)) ||
+          (isPullupOnlyPlan(targetPlan) && isPullupDayCompleted(targetPlan, draft.weekNumber, draft.dayId, workoutsRef.current))
+        ) {
+          // Never allow creating or persisting an active draft for an already-completed Push-up or Pull-up day
           setActiveDraftState(null);
           localStore.saveWorkoutDraft(null, activeScopeRef.current);
           return;
@@ -1478,7 +1561,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const newWorkouts = backup.workouts
         .map((w) => ({ ...w, id: sanitizeDocId(w.id), planId: sanitizeDocId(w.planId) }))
         .filter((w) => !existingWorkoutIds.has(w.id));
-      const mergedWorkouts = deduplicateWorkouts([...newWorkouts, ...workoutsRef.current]);
+      const mergedWorkouts = deduplicateWorkouts(
+        [...newWorkouts, ...workoutsRef.current],
+        getPushupOnlyPlanIds(mergedPlans),
+        getPullupOnlyPlanIds(mergedPlans),
+      );
       if (newWorkouts.length > 0) {
         workoutsRef.current = mergedWorkouts;
         setWorkouts(mergedWorkouts);

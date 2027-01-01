@@ -128,30 +128,39 @@ function logTimeMs(w: WorkoutLog): number {
 
 /**
  * Safely deduplicates a local list of records (used for both Guest and signed-in displays).
- * When `pushupOnlyPlanIds` is supplied, completed Push-up-only days are strictly
- * deduplicated by (planId, weekNumber, dayId), preserving the EARLIEST original full
- * completion report across offline retries, duration drift, and sync replays.
- * All other five goals (and Full Body Workout) retain exact existing behavior.
+ * When `pushupOnlyPlanIds` or `pullupOnlyPlanIds` is supplied, completed days for those
+ * standalone goals are strictly deduplicated by (planId, weekNumber, dayId), preserving
+ * the EARLIEST original full completion report across offline retries, duration drift,
+ * and sync replays.
+ * All other goals (and Full Body Workout) retain exact existing behavior.
  */
 export function deduplicateWorkouts(
   list: WorkoutLog[],
   pushupOnlyPlanIds?: Set<string>,
+  pullupOnlyPlanIds?: Set<string>,
 ): WorkoutLog[] {
   const seenIds = new Set<string>();
   const seenFp = new Set<string>();
-  const pushupFullByDay = new Map<string, WorkoutLog>();
+  const canonicalFullByDay = new Map<string, WorkoutLog>();
   const out: WorkoutLog[] = [];
 
-  // First pass: for Push-up-only full completions, lock in the earliest original record per day
-  if (pushupOnlyPlanIds && pushupOnlyPlanIds.size > 0) {
+  const isTrackedStandalonePlan = (cleanPlanId: string): boolean =>
+    Boolean(pushupOnlyPlanIds?.has(cleanPlanId)) ||
+    Boolean(pullupOnlyPlanIds?.has(cleanPlanId));
+
+  // First pass: for Push-up-only and Pull-up-only full completions, lock in the earliest original record per day
+  if (
+    (pushupOnlyPlanIds && pushupOnlyPlanIds.size > 0) ||
+    (pullupOnlyPlanIds && pullupOnlyPlanIds.size > 0)
+  ) {
     for (const w of list) {
       const cleanPlanId = sanitizeDocId(w.planId);
-      if (!pushupOnlyPlanIds.has(cleanPlanId)) continue;
+      if (!isTrackedStandalonePlan(cleanPlanId)) continue;
       if (!isWorkoutLogFullCompletion(w)) continue;
       const key = pushupDayIdentity(w);
-      const prev = pushupFullByDay.get(key);
+      const prev = canonicalFullByDay.get(key);
       if (!prev) {
-        pushupFullByDay.set(key, { ...w, id: sanitizeDocId(w.id) });
+        canonicalFullByDay.set(key, { ...w, id: sanitizeDocId(w.id) });
       } else {
         const wT = logTimeMs(w);
         const pT = logTimeMs(prev);
@@ -160,7 +169,7 @@ export function deduplicateWorkouts(
         const wId = sanitizeDocId(w.id);
         const pId = sanitizeDocId(prev.id);
         if (wT < pT || (wT === pT && (wCreated < pCreated || (wCreated === pCreated && wId < pId)))) {
-          pushupFullByDay.set(key, { ...w, id: wId });
+          canonicalFullByDay.set(key, { ...w, id: wId });
         }
       }
     }
@@ -169,14 +178,14 @@ export function deduplicateWorkouts(
   for (const w of sortByCreatedDesc(list)) {
     const id = sanitizeDocId(w.id);
     const cleanPlanId = sanitizeDocId(w.planId);
-    const isPushupFull =
-      Boolean(pushupOnlyPlanIds?.has(cleanPlanId)) && isWorkoutLogFullCompletion(w);
+    const isTrackedFull =
+      isTrackedStandalonePlan(cleanPlanId) && isWorkoutLogFullCompletion(w);
 
-    if (isPushupFull) {
+    if (isTrackedFull) {
       const key = pushupDayIdentity(w);
-      const canonical = pushupFullByDay.get(key);
+      const canonical = canonicalFullByDay.get(key);
       if (canonical && sanitizeDocId(canonical.id) !== id) {
-        // Skip duplicate full completion so original Push-up report is preserved
+        // Skip duplicate full completion so original report is preserved
         continue;
       }
     }
@@ -331,7 +340,12 @@ export function mergePlanWeeksSafely(
         nextDay.recordedTestAt = incomingDay.recordedTestAt || new Date().toISOString();
         nextDay.testSkipped = false;
         dayChanged = true;
-      } else if (!nextDay.testSkipped && incomingDay.testSkipped && !nextDay.completed) {
+      } else if (
+        !nextDay.testSkipped &&
+        incomingDay.testSkipped &&
+        !nextDay.completed &&
+        nextDay.recordedTestMaxReps === undefined
+      ) {
         nextDay.testSkipped = true;
         nextDay.testSkippedReason = incomingDay.testSkippedReason;
         dayChanged = true;
@@ -362,6 +376,30 @@ export function mergePlanWeeksSafely(
         }
         if (metaChanged) {
           nextWeek = { ...nextWeek, adaptivePushup: mergedMeta };
+          changed = true;
+        }
+      }
+    }
+
+    if (incomingWeek.adaptivePullup) {
+      const baseMeta = baseWeek.adaptivePullup;
+      const inMeta = incomingWeek.adaptivePullup;
+      if (!baseMeta) {
+        nextWeek = { ...nextWeek, adaptivePullup: inMeta };
+        changed = true;
+      } else {
+        let metaChanged = false;
+        const mergedMeta = { ...baseMeta };
+        if (typeof mergedMeta.achievedMaxReps !== 'number' && typeof inMeta.achievedMaxReps === 'number') {
+          mergedMeta.achievedMaxReps = inMeta.achievedMaxReps;
+          mergedMeta.testStatus = 'completed';
+          metaChanged = true;
+        } else if (mergedMeta.testStatus === 'pending' && inMeta.testStatus !== 'pending') {
+          mergedMeta.testStatus = inMeta.testStatus;
+          metaChanged = true;
+        }
+        if (metaChanged) {
+          nextWeek = { ...nextWeek, adaptivePullup: mergedMeta };
           changed = true;
         }
       }
@@ -400,9 +438,13 @@ export function mergePlanProgressSafely(
   const isWeeklyPushup =
     baseCloudPlan.goalId === 'pushups' &&
     weekMerge.weeks.some((w) => w.adaptivePushup?.version === 2 || w.days.some((d) => d.isWeeklyTest));
+  const isWeeklyPullup =
+    baseCloudPlan.goalId === 'pullups' &&
+    weekMerge.weeks.some((w) => w.adaptivePullup?.version === 2 || w.days.some((d) => d.isWeeklyTest));
+  const isWeeklyAdaptive = isWeeklyPushup || isWeeklyPullup;
   const allDone =
     weekMerge.weeks.length > 0 &&
-    (!isWeeklyPushup || weekMerge.weeks.length >= 4) &&
+    (!isWeeklyAdaptive || weekMerge.weeks.length >= 4) &&
     weekMerge.weeks.every((w) => w.days.every((d) => d.completed || d.testSkipped));
   const nextStatus: TrainingPlan['status'] = allDone ? 'completed' : baseCloudPlan.status;
   const statusChanged = nextStatus !== baseCloudPlan.status;
@@ -565,32 +607,39 @@ export function mergeGuestIntoCloud(
     ...plansToCreate,
   ]);
 
-  // 4. Workouts merge (cloud kept intact; zero duplicate workouts by ID, fingerprint, or completed Push-up day)
+  // 4. Workouts merge (cloud kept intact; zero duplicate workouts by ID, fingerprint, or completed Push-up / Pull-up day)
   const pushupOnlyPlanIds = new Set<string>();
+  const pullupOnlyPlanIds = new Set<string>();
   for (const p of [...cloud.plans, ...guest.plans]) {
     if (p.goalId === 'pushups' && !/full\s*body/i.test(p.goalTitle || '')) {
       pushupOnlyPlanIds.add(sanitizeDocId(p.id));
     }
+    if (p.goalId === 'pullups' && !/full\s*body/i.test(p.goalTitle || '')) {
+      pullupOnlyPlanIds.add(sanitizeDocId(p.id));
+    }
   }
   const cloudWorkoutIds = new Set(cloud.workouts.map((w) => sanitizeDocId(w.id)));
   const cloudWorkoutFps = new Set(cloud.workouts.map(workoutFingerprint));
-  const cloudCompletedPushupDays = new Set<string>();
+  const cloudCompletedStandaloneDays = new Set<string>();
   for (const cw of cloud.workouts) {
-    if (pushupOnlyPlanIds.has(sanitizeDocId(cw.planId)) && isWorkoutLogFullCompletion(cw)) {
-      cloudCompletedPushupDays.add(pushupDayIdentity(cw));
+    const cleanP = sanitizeDocId(cw.planId);
+    if ((pushupOnlyPlanIds.has(cleanP) || pullupOnlyPlanIds.has(cleanP)) && isWorkoutLogFullCompletion(cw)) {
+      cloudCompletedStandaloneDays.add(pushupDayIdentity(cw));
     }
   }
   const workoutsToUpload: WorkoutLog[] = [];
-  for (const gw of deduplicateWorkouts(guest.workouts, pushupOnlyPlanIds)) {
+  for (const gw of deduplicateWorkouts(guest.workouts, pushupOnlyPlanIds, pullupOnlyPlanIds)) {
     const id = sanitizeDocId(gw.id);
     const fp = workoutFingerprint(gw);
-    const isPushupFull =
-      pushupOnlyPlanIds.has(sanitizeDocId(gw.planId)) && isWorkoutLogFullCompletion(gw);
-    const pushupKey = isPushupFull ? pushupDayIdentity(gw) : '';
+    const cleanP = sanitizeDocId(gw.planId);
+    const isStandaloneFull =
+      (pushupOnlyPlanIds.has(cleanP) || pullupOnlyPlanIds.has(cleanP)) &&
+      isWorkoutLogFullCompletion(gw);
+    const dayKey = isStandaloneFull ? pushupDayIdentity(gw) : '';
     if (
       cloudWorkoutIds.has(id) ||
       cloudWorkoutFps.has(fp) ||
-      (isPushupFull && cloudCompletedPushupDays.has(pushupKey))
+      (isStandaloneFull && cloudCompletedStandaloneDays.has(dayKey))
     ) {
       stats.skippedDuplicates += 1;
       continue;
@@ -599,12 +648,13 @@ export function mergeGuestIntoCloud(
     workoutsToUpload.push(clean);
     cloudWorkoutIds.add(id);
     cloudWorkoutFps.add(fp);
-    if (isPushupFull) cloudCompletedPushupDays.add(pushupKey);
+    if (isStandaloneFull) cloudCompletedStandaloneDays.add(dayKey);
     stats.migratedWorkouts += 1;
   }
   const mergedWorkouts = deduplicateWorkouts(
     sortByCreatedDesc([...cloud.workouts, ...workoutsToUpload]),
     pushupOnlyPlanIds,
+    pullupOnlyPlanIds,
   );
 
   // 5. Notifications merge (capped at 30)

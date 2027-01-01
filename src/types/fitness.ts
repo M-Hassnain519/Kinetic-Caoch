@@ -224,12 +224,45 @@ export interface PushupWeekMeta {
   };
 }
 
+export interface PullupWeeklyAnalysis {
+  completedWorkouts: number;
+  plannedWorkouts: number;
+  skippedExercises: number;
+  avgRpe?: number;
+  painReported: boolean;
+  fatigueReported?: boolean;
+  repDeltaVsPrevious?: number | null;
+}
+
+export interface PullupWeekMeta {
+  version: 2;
+  initialMaxReps: number;
+  targetReps: number;
+  minutesPerDay: number;
+  previousMaxReps: number;
+  achievedMaxReps?: number;
+  testStatus: 'pending' | 'completed' | 'missed_continued';
+  generatedAt: string;
+  generatedBy: 'ai' | 'local_engine';
+  adaptationSummary?: string;
+  weeklyAnalysis?: PullupWeeklyAnalysis;
+  equipment?: string[];
+  experience?: ExperienceLevel;
+  profileSnapshot?: {
+    age: number;
+    heightCm?: number;
+    weightKg?: number;
+    gender?: GenderOption;
+  };
+}
+
 export interface PlanWeek {
   weekNumber: number;
   focus: string;
   progressionFocus?: string;
   recoveryGuidance?: string;
   adaptivePushup?: PushupWeekMeta;
+  adaptivePullup?: PullupWeekMeta;
   days: PlanDay[];
 }
 
