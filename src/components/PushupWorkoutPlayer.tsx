@@ -944,7 +944,7 @@ export const PushupWorkoutPlayer: React.FC<PushupWorkoutPlayerProps> = ({
     updateActualValue(exIndex, setIndex, String(next));
   };
 
-  const handleCompleteCurrentSet = (exIndex: number, setIndex: number) => {
+  const handleCompleteCurrentSet = (exIndex: number, setIndex: number, overrideRawValue?: string) => {
     const now = Date.now();
     if (now - setActionLockRef.current < 260) return;
     setActionLockRef.current = now;
@@ -954,7 +954,9 @@ export const PushupWorkoutPlayer: React.FC<PushupWorkoutPlayerProps> = ({
     if (!targetEx || !targetSet) return;
 
     const metric = inferExerciseMetric(targetEx);
-    const rawValue = targetSet.actualReps || (metric.metricType === 'time' ? String(workTimerRemaining || 30) : '');
+    const rawValue =
+      overrideRawValue ??
+      (targetSet.actualReps || (metric.metricType === 'time' ? String(workTimerRemaining || 30) : ''));
     const check = validateSetValueInput(rawValue, metric.metricType, metric.unit);
     const errKey = `${exIndex}:${setIndex}`;
 
@@ -1585,55 +1587,67 @@ export const PushupWorkoutPlayer: React.FC<PushupWorkoutPlayerProps> = ({
             </p>
           )}
 
-          <div className="divide-y divide-[var(--kc-border)]">
-            {liveDay.exercises.map((pe, idx) => {
-              const catalog = getExerciseById(pe.exerciseId);
-              const loggedEx =
-                reportExercises[idx]?.exerciseId === pe.exerciseId
-                  ? reportExercises[idx]
-                  : reportExercises.find((le) => le.exerciseId === pe.exerciseId);
-              const doneSets = loggedEx ? loggedEx.sets.filter((s) => s.completed) : [];
-              const isSkipped = Boolean(loggedEx?.skipped) && doneSets.length === 0;
-              const isFull =
-                Boolean(loggedEx) &&
-                loggedEx!.sets.length > 0 &&
-                doneSets.length === loggedEx!.sets.length;
+          <div className="space-y-3">
+            {([
+              { label: 'Warm-up', accent: 'text-[#087F73] dark:text-[#7EE8DA]', items: liveDay.exercises.map((pe, idx) => ({ pe, idx })).filter(({ pe }) => !isSundayPushupTest && isPushupWarmupDisplayItem(pe.exerciseId, pe.sets, pe.restSeconds)) },
+              { label: isSundayPushupTest ? 'Weekly Test' : 'Main Workout', accent: 'text-[#FF795B]', items: liveDay.exercises.map((pe, idx) => ({ pe, idx })).filter(({ pe }) => isSundayPushupTest || !isPushupWarmupDisplayItem(pe.exerciseId, pe.sets, pe.restSeconds)) },
+            ] as const).filter((sec) => sec.items.length > 0).map((section) => (
+              <div key={section.label} className="space-y-1">
+                <p className={`text-[10px] font-bold uppercase tracking-[0.12em] ${section.accent}`}>
+                  {section.label}
+                </p>
+                <div className="divide-y divide-[var(--kc-border)]">
+                  {section.items.map(({ pe, idx }) => {
+                    const catalog = getExerciseById(pe.exerciseId);
+                    const loggedEx =
+                      reportExercises[idx]?.exerciseId === pe.exerciseId
+                        ? reportExercises[idx]
+                        : reportExercises.find((le) => le.exerciseId === pe.exerciseId);
+                    const doneSets = loggedEx ? loggedEx.sets.filter((s) => s.completed) : [];
+                    const isSkipped = Boolean(loggedEx?.skipped) && doneSets.length === 0;
+                    const isFull =
+                      Boolean(loggedEx) &&
+                      loggedEx!.sets.length > 0 &&
+                      doneSets.length === loggedEx!.sets.length;
 
-              return (
-                <div
-                  key={`${pe.exerciseId}-${idx}`}
-                  className="py-2.5 flex items-start justify-between gap-3 text-xs"
-                >
-                  <div className="min-w-0">
-                    <p className="font-semibold text-[var(--kc-ink)] truncate">
-                      {loggedEx?.name || catalog?.name || pe.exerciseId}
-                    </p>
-                    <p className="text-[11px] text-[var(--kc-ink-muted)] tabular-nums">
-                      Planned: {pe.sets} × {pe.reps}
-                    </p>
-                  </div>
-                  <span
-                    className={`shrink-0 text-right font-semibold tabular-nums ${
-                      !loggedEx
-                        ? 'text-[var(--kc-ink-muted)]'
-                        : isFull
-                          ? 'text-[#087F73] dark:text-[#7EE8DA]'
-                          : isSkipped
-                            ? 'text-amber-600 dark:text-amber-400'
-                            : 'text-[var(--kc-ink-muted)]'
-                    }`}
-                  >
-                    {!loggedEx
-                      ? 'Completed'
-                      : isSkipped
-                        ? 'Skipped'
-                        : doneSets.length > 0
-                          ? doneSets.map((s) => s.actualReps).join(', ')
-                          : `0/${loggedEx.sets.length}`}
-                  </span>
+                    return (
+                      <div
+                        key={`${pe.exerciseId}-${idx}`}
+                        className="py-2.5 flex items-start justify-between gap-3 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <p className="font-semibold text-[var(--kc-ink)] truncate">
+                            {loggedEx?.name || catalog?.name || pe.exerciseId}
+                          </p>
+                          <p className="text-[11px] text-[var(--kc-ink-muted)] tabular-nums">
+                            Planned: {pe.sets} × {pe.reps}
+                          </p>
+                        </div>
+                        <span
+                          className={`shrink-0 text-right font-semibold tabular-nums ${
+                            !loggedEx
+                              ? 'text-[var(--kc-ink-muted)]'
+                              : isFull
+                                ? 'text-[#087F73] dark:text-[#7EE8DA]'
+                                : isSkipped
+                                  ? 'text-amber-600 dark:text-amber-400'
+                                  : 'text-[var(--kc-ink-muted)]'
+                          }`}
+                        >
+                          {!loggedEx
+                            ? 'Completed'
+                            : isSkipped
+                              ? 'Skipped'
+                              : doneSets.length > 0
+                                ? doneSets.map((s) => s.actualReps).join(', ')
+                                : `0/${loggedEx.sets.length}`}
+                        </span>
+                      </div>
+                    );
+                  })}
                 </div>
-              );
-            })}
+              </div>
+            ))}
           </div>
         </section>
 
@@ -2271,6 +2285,18 @@ export const PushupWorkoutPlayer: React.FC<PushupWorkoutPlayerProps> = ({
               </div>
             </section>
           )}
+
+          <div className="flex items-center justify-between px-3.5 py-2.5 rounded-2xl bg-[var(--kc-surface-muted)] border border-[var(--kc-border)] text-xs">
+            <span className="font-bold uppercase tracking-[0.08em] text-[var(--kc-ink-muted)]">
+              Recovery
+            </span>
+            <span className="font-medium text-[var(--kc-ink)] tabular-nums">
+              {appSettings.restTimerSeconds
+                ? `${appSettings.restTimerSeconds}s custom rest`
+                : 'Guided rest between sets'}
+              {appSettings.prepTimerSeconds > 0 ? ` · ${appSettings.prepTimerSeconds}s prep` : ''}
+            </span>
+          </div>
         </div>
 
         {/* Sticky-bottom primary Start CTA */}
@@ -2336,14 +2362,14 @@ export const PushupWorkoutPlayer: React.FC<PushupWorkoutPlayerProps> = ({
           <div className="flex items-center justify-between text-[11px] font-semibold tabular-nums text-[var(--kc-ink-muted)]">
             <span className="truncate">
               {phase === 'prep'
-                ? 'Get Ready'
+                ? `W${weekNumber} D${resolvedProgramDay} · Get Ready`
                 : isResting
-                  ? restLabel
-                  : `Ex ${currentIdx + 1}/${exercises.length} · Set ${Math.min(activeSetIdx + 1, currentLogged.sets.length)}/${currentLogged.sets.length}`}
+                  ? `W${weekNumber} D${resolvedProgramDay} · ${restLabel}`
+                  : `W${weekNumber} D${resolvedProgramDay} · Ex ${currentIdx + 1}/${exercises.length} · Set ${Math.min(activeSetIdx + 1, currentLogged.sets.length)}/${currentLogged.sets.length}`}
             </span>
             {phase === 'active' && (
               <span className="font-mono text-[var(--kc-ink)] shrink-0 ml-2">
-                {formatClock(elapsedSec)}
+                {paused ? 'Paused' : formatClock(elapsedSec)}
               </span>
             )}
           </div>
@@ -2386,7 +2412,7 @@ export const PushupWorkoutPlayer: React.FC<PushupWorkoutPlayerProps> = ({
           exerciseId={previewLogged.exerciseId}
           alt={previewLogged.name}
           visualKey={previewCatalog?.visualKey || 'img_pushup'}
-          paused={paused && !isResting}
+          paused={phase === 'active' && paused && !isResting}
           minimal
           aspectClass="h-[37dvh] min-h-[210px] max-h-[330px]"
           fallbackText={previewLogged.name}
@@ -2643,31 +2669,42 @@ export const PushupWorkoutPlayer: React.FC<PushupWorkoutPlayerProps> = ({
             </p>
           )}
 
-          {/* Set status dots + quick undo */}
+          {/* Set status bars (accessible touch targets for undo) + clear Pause/Resume toggle */}
           {!isCurrentTestExercise && (
-            <div className="flex items-center justify-center gap-2">
-              {currentLogged.sets.map((s, si) => (
-                <button
-                  key={s.setNumber}
-                  type="button"
-                  onClick={() => (s.completed ? handleUndoLastSet(currentIdx, si) : undefined)}
-                  className={`h-2.5 rounded-full transition-all ${
-                    s.completed
-                      ? 'w-7 bg-[#087F73]'
-                      : si === activeSetIdx
-                        ? 'w-7 bg-[#FF795B]'
-                        : 'w-2.5 bg-[var(--kc-border-strong)]'
-                  }`}
-                  title={s.completed ? `Set ${s.setNumber} done (${s.actualReps}) — tap to undo` : `Set ${s.setNumber}`}
-                  aria-label={s.completed ? `Undo set ${s.setNumber}` : `Set ${s.setNumber}`}
-                />
-              ))}
+            <div className="flex items-center justify-between gap-2 px-1">
+              <div className="flex items-center gap-0.5">
+                {currentLogged.sets.map((s, si) => (
+                  <button
+                    key={s.setNumber}
+                    type="button"
+                    onClick={() => (s.completed ? handleUndoLastSet(currentIdx, si) : undefined)}
+                    className="min-h-[36px] px-1 inline-flex items-center justify-center rounded-lg focus-visible:outline-2 focus-visible:outline-[#087F73]"
+                    title={s.completed ? `Set ${s.setNumber} done (${s.actualReps}) — tap to undo` : `Set ${s.setNumber}`}
+                    aria-label={s.completed ? `Undo set ${s.setNumber}` : `Set ${s.setNumber}`}
+                  >
+                    <span
+                      className={`h-2.5 rounded-full transition-all ${
+                        s.completed
+                          ? 'w-7 bg-[#087F73]'
+                          : si === activeSetIdx
+                            ? 'w-7 bg-[#FF795B]'
+                            : 'w-2.5 bg-[var(--kc-border-strong)]'
+                      }`}
+                    />
+                  </button>
+                ))}
+              </div>
               <button
                 type="button"
                 onClick={toggleWorkoutPause}
-                className="ml-2 text-[11px] font-semibold text-[var(--kc-ink-muted)] hover:text-[var(--kc-ink)]"
+                className={`min-h-[36px] px-2.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 border transition-colors ${
+                  paused
+                    ? 'bg-[#FF795B]/12 border-[#FF795B]/45 text-[#B83B20] dark:text-[#FFB39F]'
+                    : 'bg-[var(--kc-surface-muted)] border-transparent text-[var(--kc-ink-muted)] hover:text-[var(--kc-ink)]'
+                }`}
               >
-                {paused ? 'Resume' : 'Pause'}
+                {paused ? <Play className="w-3.5 h-3.5 fill-current" /> : <Pause className="w-3.5 h-3.5" />}
+                <span>{paused ? 'Resume' : 'Pause'}</span>
               </button>
             </div>
           )}
@@ -2678,7 +2715,7 @@ export const PushupWorkoutPlayer: React.FC<PushupWorkoutPlayerProps> = ({
               type="button"
               disabled={currentIdx === 0}
               onClick={() => setCurrentIdx((i) => Math.max(0, i - 1))}
-              className="h-13 min-w-[56px] px-3 rounded-2xl bg-[var(--kc-surface)] border border-[var(--kc-border)] text-[var(--kc-ink)] disabled:opacity-35 flex items-center justify-center"
+              className="min-h-[52px] min-w-[56px] px-3 rounded-2xl bg-[var(--kc-surface)] border border-[var(--kc-border)] text-[var(--kc-ink)] disabled:opacity-35 flex items-center justify-center"
               aria-label="Previous exercise"
             >
               <ChevronLeft className="w-5 h-5" />
@@ -2698,7 +2735,10 @@ export const PushupWorkoutPlayer: React.FC<PushupWorkoutPlayerProps> = ({
                   return;
                 }
                 if (isCurrentTestExercise) {
-                  updateActualValue(currentIdx, 0, String(Math.max(1, testMaxInput)));
+                  const testVal = String(Math.max(1, testMaxInput));
+                  updateActualValue(currentIdx, 0, testVal);
+                  handleCompleteCurrentSet(currentIdx, activeSetIdx, testVal);
+                  return;
                 }
                 handleCompleteCurrentSet(currentIdx, activeSetIdx);
               }}
@@ -2731,7 +2771,7 @@ export const PushupWorkoutPlayer: React.FC<PushupWorkoutPlayerProps> = ({
                   handleToggleSkipExercise(currentIdx);
                 }
               }}
-              className="h-13 min-w-[56px] px-3 rounded-2xl bg-[var(--kc-surface)] border border-[var(--kc-border)] text-[var(--kc-ink-muted)] hover:text-[var(--kc-ink)] flex items-center justify-center"
+              className="min-h-[52px] min-w-[56px] px-3 rounded-2xl bg-[var(--kc-surface)] border border-[var(--kc-border)] text-[var(--kc-ink-muted)] hover:text-[var(--kc-ink)] flex items-center justify-center"
               aria-label={currentLogged.sets.some((s) => s.completed) ? 'Next exercise' : 'Skip exercise'}
               title={currentLogged.sets.some((s) => s.completed) ? 'Next' : 'Skip'}
             >
@@ -2846,40 +2886,52 @@ export const PushupWorkoutPlayer: React.FC<PushupWorkoutPlayerProps> = ({
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="overflow-y-auto divide-y divide-[var(--kc-border)]">
-              {exercises.map((ex, idx) => {
-                const done = ex.sets.filter((s) => s.completed).length;
-                const active = idx === currentIdx;
-                return (
-                  <button
-                    key={`${ex.exerciseId}-${idx}`}
-                    type="button"
-                    onClick={() => {
-                      finishRestNow(false);
-                      setCurrentIdx(idx);
-                      setShowExerciseList(false);
-                    }}
-                    className={`w-full py-2.5 px-2 flex items-center justify-between gap-2 text-left rounded-lg ${
-                      active ? 'bg-[#087F73]/10' : ''
-                    }`}
-                  >
-                    <span className="text-xs font-semibold text-[var(--kc-ink)] truncate">
-                      {idx + 1}. {ex.name}
-                    </span>
-                    <span
-                      className={`text-[11px] font-mono tabular-nums shrink-0 ${
-                        ex.skipped && done === 0
-                          ? 'text-amber-600 dark:text-amber-400'
-                          : done === ex.sets.length
-                            ? 'text-[#087F73] dark:text-[#7EE8DA] font-bold'
-                            : 'text-[var(--kc-ink-muted)]'
-                      }`}
-                    >
-                      {ex.skipped && done === 0 ? 'Skipped' : `${done}/${ex.sets.length}`}
-                    </span>
-                  </button>
-                );
-              })}
+            <div className="overflow-y-auto space-y-3">
+              {([
+                { label: 'Warm-up', accent: 'text-[#087F73] dark:text-[#7EE8DA]', items: warmupItems },
+                { label: isSundayPushupTest ? 'Weekly Test' : 'Main Workout', accent: 'text-[#FF795B]', items: mainItems },
+              ] as const).filter((sec) => sec.items.length > 0).map((section) => (
+                <div key={section.label} className="space-y-0.5">
+                  <p className={`px-2 text-[10px] font-bold uppercase tracking-[0.12em] ${section.accent}`}>
+                    {section.label}
+                  </p>
+                  <div className="divide-y divide-[var(--kc-border)]">
+                    {section.items.map(({ idx, ex }) => {
+                      const done = ex.sets.filter((s) => s.completed).length;
+                      const active = idx === currentIdx;
+                      return (
+                        <button
+                          key={`${ex.exerciseId}-${idx}`}
+                          type="button"
+                          onClick={() => {
+                            finishRestNow(false);
+                            setCurrentIdx(idx);
+                            setShowExerciseList(false);
+                          }}
+                          className={`w-full min-h-[44px] py-2 px-2 flex items-center justify-between gap-2 text-left rounded-lg ${
+                            active ? 'bg-[#087F73]/10' : 'hover:bg-[var(--kc-surface-muted)]'
+                          }`}
+                        >
+                          <span className="text-xs font-semibold text-[var(--kc-ink)] truncate">
+                            {idx + 1}. {ex.name}
+                          </span>
+                          <span
+                            className={`text-[11px] font-mono tabular-nums shrink-0 ${
+                              ex.skipped && done === 0
+                                ? 'text-amber-600 dark:text-amber-400'
+                                : done === ex.sets.length
+                                  ? 'text-[#087F73] dark:text-[#7EE8DA] font-bold'
+                                  : 'text-[var(--kc-ink-muted)]'
+                            }`}
+                          >
+                            {ex.skipped && done === 0 ? 'Skipped' : `${done}/${ex.sets.length}`}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
             </div>
             <button
               type="button"

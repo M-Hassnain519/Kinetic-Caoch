@@ -155,15 +155,6 @@ export function buildPushupWeekLocal(input: PushupWeekLocalInput): PlanWeek {
         tempoNote: '15s forward, 15s backward, shoulders relaxed',
       });
     }
-    if (has('arm-crossovers') && (minutesPerDay >= 15 || isTestDay)) {
-      drills.push({
-        exerciseId: 'arm-crossovers',
-        sets: 1,
-        reps: '30 sec',
-        restSeconds: 15,
-        tempoNote: 'Open chest wide, alternate top arm smoothly',
-      });
-    }
     if (has('scapular-pushup')) {
       drills.push({
         exerciseId: 'scapular-pushup',
@@ -171,6 +162,15 @@ export function buildPushupWeekLocal(input: PushupWeekLocalInput): PlanWeek {
         reps: '8–10 reps',
         restSeconds: 25,
         tempoNote: 'Arms locked straight, clean shoulder-blade glide (warm-up only)',
+      });
+    }
+    if (!isTestDay && has('arm-crossovers') && minutesPerDay >= 20) {
+      drills.push({
+        exerciseId: 'arm-crossovers',
+        sets: 1,
+        reps: '30 sec',
+        restSeconds: 15,
+        tempoNote: 'Open chest wide, alternate top arm smoothly',
       });
     }
     // Avoid duplicating knee-pushup across warm-up and main for bodyweight beginners on normal days
@@ -188,7 +188,8 @@ export function buildPushupWeekLocal(input: PushupWeekLocalInput): PlanWeek {
         tempoNote: 'Grease the groove only — save full energy for the max test',
       });
     }
-    const maxW = isTestDay ? 4 : minutesPerDay <= 15 ? 2 : 3;
+    // Keep 3 crisp drills for <=15 min days, 4 for 20+ min normal days and Sunday test day
+    const maxW = isTestDay ? 4 : minutesPerDay <= 15 ? 3 : 4;
     return drills.slice(0, maxW);
   };
 

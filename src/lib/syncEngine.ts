@@ -150,8 +150,18 @@ export function deduplicateWorkouts(
       if (!isWorkoutLogFullCompletion(w)) continue;
       const key = pushupDayIdentity(w);
       const prev = pushupFullByDay.get(key);
-      if (!prev || logTimeMs(w) < logTimeMs(prev)) {
+      if (!prev) {
         pushupFullByDay.set(key, { ...w, id: sanitizeDocId(w.id) });
+      } else {
+        const wT = logTimeMs(w);
+        const pT = logTimeMs(prev);
+        const wCreated = Date.parse(w.createdAt || '') || Number.MAX_SAFE_INTEGER;
+        const pCreated = Date.parse(prev.createdAt || '') || Number.MAX_SAFE_INTEGER;
+        const wId = sanitizeDocId(w.id);
+        const pId = sanitizeDocId(prev.id);
+        if (wT < pT || (wT === pT && (wCreated < pCreated || (wCreated === pCreated && wId < pId)))) {
+          pushupFullByDay.set(key, { ...w, id: wId });
+        }
       }
     }
   }
