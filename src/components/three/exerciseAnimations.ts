@@ -85,7 +85,174 @@ function groundRigToSupport(rig: HumanRig, supportY: number): void {
   }
 }
 
-/** Push-up helper: true elbow flexion/extension & body plank geometry */
+// Reusable module-scope math temporaries for zero-GC Push-up IK
+const _ikShoulder = new THREE.Vector3();
+const _ikToWrist = new THREE.Vector3();
+const _ikU = new THREE.Vector3();
+const _ikPole = new THREE.Vector3();
+const _ikElbow = new THREE.Vector3();
+const _ikUpperDir = new THREE.Vector3();
+const _ikForeDir = new THREE.Vector3();
+const _ikX = new THREE.Vector3();
+const _ikY = new THREE.Vector3();
+const _ikZ = new THREE.Vector3();
+const _ikMat = new THREE.Matrix4();
+const _ikQTarget = new THREE.Quaternion();
+const _ikQParentInv = new THREE.Quaternion();
+const _ikWristTarget = new THREE.Vector3();
+const _ikElbowPole = new THREE.Vector3();
+const _ikWX = new THREE.Vector3();
+const _ikWY = new THREE.Vector3();
+const _ikWZ = new THREE.Vector3();
+const _ikFootVec = new THREE.Vector3();
+
+/**
+ * Exact zero-GC world-space 2-bone arm IK solver for planted Push-up hands.
+ * Positions the wrist at `targetWristWorld` with elbow directed toward `elbowPoleWorld`,
+ * and orients the palm flat on a horizontal surface with fingers forward (+Z yawed by `handYawRad`).
+ */
+function solvePlantedArmIK(
+  rig: HumanRig,
+  arm: HumanRig['leftArm'],
+  sign: 1 | -1,
+  targetWristWorld: THREE.Vector3,
+  elbowPoleWorld: THREE.Vector3,
+  handYawRad = 0,
+): number {
+  const L1 = rig.dims.upperArmLen;
+  const L2 = rig.dims.forearmLen;
+
+  arm.scapula.updateWorldMatrix(true, false);
+  arm.scapula.getWorldPosition(_ikShoulder);
+
+  _ikToWrist.subVectors(targetWristWorld, _ikShoulder);
+  const rawDist = _ikToWrist.length();
+  const minDist = Math.abs(L1 - L2) + 0.02;
+  const maxDist = L1 + L2 - 0.004;
+  const d = THREE.MathUtils.clamp(rawDist, minDist, maxDist);
+
+  if (rawDist > 1e-5) {
+    _ikU.copy(_ikToWrist).multiplyScalar(1 / rawDist);
+  } else {
+    _ikU.set(0, -1, 0);
+  }
+
+  // Orthogonalize elbow pole vector against shoulder-to-wrist axis
+  const poleDot = elbowPoleWorld.dot(_ikU);
+  _ikPole.copy(elbowPoleWorld).addScaledVector(_ikU, -poleDot);
+  if (_ikPole.lengthSq() < 1e-6) {
+    _ikPole.set(sign * 0.65, 0.15, -0.75);
+    _ikPole.addScaledVector(_ikU, -_ikPole.dot(_ikU));
+  }
+  _ikPole.normalize();
+
+  // Law of cosines for shoulder-to-elbow position
+  const cosAlpha = THREE.MathUtils.clamp(
+    (L1 * L1 + d * d - L2 * L2) / (2 * L1 * d),
+    -1,
+    1,
+  );
+  const sinAlpha = Math.sqrt(Math.max(0, 1 - cosAlpha * cosAlpha));
+  _ikElbow
+    .copy(_ikShoulder)
+    .addScaledVector(_ikU, L1 * cosAlpha)
+    .addScaledVector(_ikPole, L1 * sinAlpha);
+
+  _ikUpperDir.subVectors(_ikElbow, _ikShoulder).normalize();
+  _ikForeDir.subVectors(targetWristWorld, _ikElbow);
+  if (_ikForeDir.lengthSq() < 1e-8) {
+    _ikForeDir.copy(_ikUpperDir);
+  } else {
+    _ikForeDir.normalize();
+  }
+
+  // Rig rest bone points along -Y, and elbow.rotation.x = -bend bends forearm toward local +Z.
+  _ikY.copy(_ikUpperDir).negate();
+  _ikZ.copy(_ikForeDir).addScaledVector(_ikY, -_ikForeDir.dot(_ikY));
+  if (_ikZ.lengthSq() < 1e-6) {
+    _ikZ.copy(_ikPole).negate();
+    _ikZ.addScaledVector(_ikY, -_ikZ.dot(_ikY));
+  }
+  _ikZ.normalize();
+  _ikX.crossVectors(_ikY, _ikZ).normalize();
+  _ikZ.crossVectors(_ikX, _ikY).normalize();
+
+  _ikMat.makeBasis(_ikX, _ikY, _ikZ);
+  _ikQTarget.setFromRotationMatrix(_ikMat);
+  arm.scapula.getWorldQuaternion(_ikQParentInv).invert();
+  arm.shoulder.quaternion.copy(_ikQParentInv).multiply(_ikQTarget);
+
+  // Exact elbow flexion angle (0 = straight arm, PI/2 = 90 deg bend)
+  const elbowBend = Math.acos(THREE.MathUtils.clamp(_ikUpperDir.dot(_ikForeDir), -1, 1));
+  arm.elbow.rotation.set(-elbowBend, 0, 0);
+
+  // Flat planted palm orthonormal frame:
+  // In humanRig.ts, wrist -Y = fingers direction, +Z = thumb side, sign*X = palm normal.
+  // Point fingers forward (+Z, yawed inward by handYawRad) and palm flat on horizontal surface.
+  const cy = Math.cos(handYawRad);
+  const sy = Math.sin(handYawRad);
+  if (sign === 1) {
+    // Left hand: fingers (-wy) -> (-sy, 0, cy), palm normal (+wx) -> (0, 1, 0), thumb (+wz) inward (-X)
+    _ikWY.set(sy, 0, -cy);
+    _ikWX.set(0, 1, 0);
+    _ikWZ.set(-cy, 0, -sy);
+  } else {
+    // Right hand: fingers (-wy) -> (sy, 0, cy), palm normal (-wx) -> (0, 1, 0), thumb (+wz) inward (+X)
+    _ikWY.set(-sy, 0, -cy);
+    _ikWX.set(0, -1, 0);
+    _ikWZ.set(cy, 0, -sy);
+  }
+  _ikMat.makeBasis(_ikWX, _ikWY, _ikWZ);
+  _ikQTarget.setFromRotationMatrix(_ikMat);
+  arm.elbow.updateWorldMatrix(true, false);
+  arm.elbow.getWorldQuaternion(_ikQParentInv).invert();
+  arm.wrist.quaternion.copy(_ikQParentInv).multiply(_ikQTarget);
+
+  return elbowBend;
+}
+
+/** Position a straight-line rigid plank pivoted strictly around a grounded lower-body anchor */
+function placeAnchoredPlank(
+  rig: HumanRig,
+  anchorY: number,
+  anchorZ: number,
+  shoulderY: number,
+  distAnchorToShoulder: number,
+  distAnchorToPelvis: number,
+): number {
+  const sinTheta = THREE.MathUtils.clamp(
+    (shoulderY - anchorY) / distAnchorToShoulder,
+    -0.88,
+    0.88,
+  );
+  const theta = Math.asin(sinTheta);
+  const cosTheta = Math.cos(theta);
+  const pelvisY = anchorY + distAnchorToPelvis * sinTheta;
+  const pelvisZ = anchorZ + distAnchorToPelvis * cosTheta;
+
+  rig.root.rotation.set(Math.PI / 2, 0, 0);
+  rig.root.position.set(0, pelvisY, pelvisZ);
+  rig.pelvis.position.set(0, 0, 0);
+  rig.pelvis.rotation.set(-theta, 0, 0);
+  rig.lumbar.rotation.set(0, 0, 0);
+  rig.thoracic.rotation.set(0, 0, 0);
+  rig.neck.rotation.set(-0.62 + theta * 0.45, 0, 0); // Neutral gaze slightly ahead of hands
+  rig.head.rotation.set(0, 0, 0);
+  return theta;
+}
+
+/** Orient ankle + forefoot pivot so toes sit tucked flat against a horizontal surface */
+function plantTuckedToes(leg: HumanRig['leftLeg'], plankTheta: number) {
+  // World rotation of straight leg in sagittal plane is (PI/2 - plankTheta)
+  // Set ankle so foot sole rests vertically on ball of foot while forefoot bends flat on mat
+  const targetAnkleWorldX = -0.35;
+  leg.foot.ankle.rotation.set(targetAnkleWorldX - (Math.PI / 2 - plankTheta), 0, 0);
+  leg.foot.forefootPivot.rotation.set(-Math.PI * 0.5 - targetAnkleWorldX, 0, 0);
+  leg.foot.bigToePivot.rotation.set(0, 0, 0);
+  leg.foot.lesserToesPivot.rotation.set(0, 0, 0);
+}
+
+/** Push-up helper: true anchored-plank geometry & exact 2-bone arm IK */
 function posePushupBase(
   rig: HumanRig,
   tDown: number,
@@ -97,27 +264,36 @@ function posePushupBase(
   const { leftArm, rightArm, leftLeg, rightLeg, pelvis, lumbar, neck, head, root } = rig;
   const v = options.variant;
 
-  // Hand horizontal flare & elbow tuck differ distinctly per push-up variant
-  const armAbduct =
-    v === 'wide' ? 0.52 : v === 'diamond' ? -0.18 : v === 'pike' ? 0.14 : 0.22;
-  const shoulderOut =
-    v === 'wide' ? 0.92 : v === 'diamond' ? 0.16 : 0.44;
-  const wristFlare = v === 'diamond' ? -0.35 : v === 'wide' ? 0.15 : 0;
+  const MAT_TOP = 0.004;
+  const PALM_OFFSET = 0.022;
+  const ANKLE_FLOOR_OFFSET = 0.114;
+  const KNEE_RADIUS = 0.058;
+  const BENCH_HIGH_TOP = 0.48;
+  const BENCH_HIGH_Z = 0.52;
+  const BENCH_LOW_TOP = 0.36;
+  const BENCH_LOW_Z = -0.78;
+
+  // Exact bone distances along the straight plank spine in humanRig.ts
+  const D_HIP_TO_ANKLE = rig.dims.thighLen + rig.dims.shinLen; // 0.85
+  const D_PELVIS_TO_HIP = 0.045;
+  const D_PELVIS_TO_SHOULDER = 0.068 + 0.365; // 0.433
+  const D_ANKLE_TO_PELVIS = D_HIP_TO_ANKLE + D_PELVIS_TO_HIP; // 0.895
+  const D_ANKLE_TO_SHOULDER = D_ANKLE_TO_PELVIS + D_PELVIS_TO_SHOULDER; // 1.328
+  const D_KNEE_TO_PELVIS = rig.dims.thighLen + D_PELVIS_TO_HIP; // 0.475
+  const D_KNEE_TO_SHOULDER = D_KNEE_TO_PELVIS + D_PELVIS_TO_SHOULDER; // 0.908
 
   if (v === 'wall') {
-    // Upright standing athlete leaning forward toward wall at z = +0.62
+    // Upright standing athlete leaning forward toward wall at z = +0.62 (untouched)
     const lean = THREE.MathUtils.lerp(0.28, 0.56, tDown);
     root.position.set(0, 0, -0.32);
     pelvis.position.set(0, rig.dims.pelvisHeight - 0.015, 0);
     pelvis.rotation.set(lean, 0, 0);
-    // Keep feet planted flat behind torso
     leftLeg.hip.rotation.set(-lean * 0.25, 0, 0.06);
     rightLeg.hip.rotation.set(-lean * 0.25, 0, -0.06);
     leftLeg.foot.ankle.rotation.set(-lean * 0.72, 0, 0);
     rightLeg.foot.ankle.rotation.set(-lean * 0.72, 0, 0);
     neck.rotation.set(-0.22, 0, 0);
 
-    // Hands reach forward to wall; elbows flex smoothly
     const elbowBend = THREE.MathUtils.lerp(0.18, 1.48, tDown);
     const shPitch = THREE.MathUtils.lerp(-1.42, -0.78, tDown);
     for (const [arm, sign] of [
@@ -132,52 +308,97 @@ function posePushupBase(
   }
 
   if (v === 'incline') {
-    // Hands elevated on bench at z = +0.52, height = 0.48
-    root.rotation.set(1.06, 0, 0);
-    root.position.set(0, THREE.MathUtils.lerp(0.42, 0.28, tDown), -0.34);
-    pelvis.position.set(0, 0.38, 0);
-    const elbowBend = THREE.MathUtils.lerp(0.16, 1.45, tDown);
-    const shPitch = THREE.MathUtils.lerp(-1.05, -0.25, tDown);
+    // Hands planted flat on high bench (y=0.48, z=0.52); toes anchored on mat behind
+    const topShY = 1.04;
+    const botShY = 0.72;
+    const shY = THREE.MathUtils.lerp(topShY, botShY, tDown);
+    const ankleY = MAT_TOP + ANKLE_FLOOR_OFFSET;
+    const topSin = (topShY - ankleY) / D_ANKLE_TO_SHOULDER;
+    const topCos = Math.sqrt(Math.max(0.01, 1 - topSin * topSin));
+    const handZ = BENCH_HIGH_Z;
+    const ankleZ = handZ - D_ANKLE_TO_SHOULDER * topCos + 0.02;
+
+    const theta = placeAnchoredPlank(
+      rig,
+      ankleY,
+      ankleZ,
+      shY,
+      D_ANKLE_TO_SHOULDER,
+      D_ANKLE_TO_PELVIS,
+    );
+
+    for (const [leg, sign] of [
+      [leftLeg, 1],
+      [rightLeg, -1],
+    ] as const) {
+      leg.hip.rotation.set(0, 0, sign * 0.025);
+      leg.knee.rotation.set(0.02, 0, 0);
+      plantTuckedToes(leg, theta);
+    }
+
+    const handY = BENCH_HIGH_TOP + PALM_OFFSET;
+    const handX = 0.235;
     for (const [arm, sign] of [
       [leftArm, 1],
       [rightArm, -1],
     ] as const) {
-      arm.shoulder.rotation.set(shPitch, 0, sign * THREE.MathUtils.lerp(0.08, 0.36, tDown));
-      arm.elbow.rotation.set(-elbowBend, 0, 0);
-      arm.wrist.rotation.set(-1.05, 0, 0);
+      _ikWristTarget.set(sign * handX, handY, handZ);
+      _ikElbowPole.set(sign * 0.66, -0.05, -0.75);
+      solvePlantedArmIK(rig, arm, sign, _ikWristTarget, _ikElbowPole, 0.06);
     }
-    leftLeg.hip.rotation.set(0.02, 0, 0.05);
-    rightLeg.hip.rotation.set(0.02, 0, -0.05);
-    leftLeg.foot.ankle.rotation.set(-0.92, 0, 0);
-    rightLeg.foot.ankle.rotation.set(-0.92, 0, 0);
-    neck.rotation.set(-0.55, 0, 0);
     return;
   }
 
   if (v === 'pike') {
-    // Inverted V-shape: hips high, hands grounded, head dips smoothly between hands
-    root.position.set(0, 0, 0);
-    pelvis.position.set(0, THREE.MathUtils.lerp(0.96, 0.86, tDown), -0.05);
-    pelvis.rotation.set(2.35, 0, 0); // Torso pitched down steeply toward floor
-    neck.rotation.set(0.4, 0, 0);
-    head.rotation.set(0.25, 0, 0);
-    // Legs straight descending back from high hips to grounded feet
-    leftLeg.hip.rotation.set(-1.72, 0, 0.08);
-    rightLeg.hip.rotation.set(-1.72, 0, -0.08);
-    leftLeg.knee.rotation.set(0.06, 0, 0);
-    rightLeg.knee.rotation.set(0.06, 0, 0);
-    leftLeg.foot.ankle.rotation.set(-0.45, 0, 0);
-    rightLeg.foot.ankle.rotation.set(-0.45, 0, 0);
+    // Inverted V: toes AND hands both planted firmly on the mat
+    const ankleY = MAT_TOP + ANKLE_FLOOR_OFFSET;
+    const ankleZ = -0.48;
+    const handY = MAT_TOP + PALM_OFFSET;
+    const handZ = 0.42;
+    const handX = 0.235;
 
-    const elbowBend = THREE.MathUtils.lerp(0.14, 1.52, tDown);
-    const shPitch = THREE.MathUtils.lerp(-2.55, -1.95, tDown);
+    const pelvisY = THREE.MathUtils.lerp(0.84, 0.77, tDown);
+    const pelvisZ = THREE.MathUtils.lerp(-0.10, -0.05, tDown);
+    // Keep head cleanly above mat at bottom so groundRigToSupport never lifts planted hands
+    const torsoTilt = THREE.MathUtils.lerp(2.36, 2.58, tDown);
+
+    root.rotation.set(0, 0, 0);
+    root.position.set(0, 0, 0);
+    pelvis.position.set(0, pelvisY, pelvisZ);
+    pelvis.rotation.set(torsoTilt, 0, 0);
+    lumbar.rotation.set(0, 0, 0);
+    rig.thoracic.rotation.set(0, 0, 0);
+    neck.rotation.set(0.18, 0, 0);
+    head.rotation.set(0.08, 0, 0);
+
+    // Solve straight legs directly from hip world position to grounded ankle anchor
+    pelvis.updateMatrixWorld(true);
+    for (const [leg, sign] of [
+      [leftLeg, 1],
+      [rightLeg, -1],
+    ] as const) {
+      const ankleTarget = _ikFootVec.set(sign * rig.dims.hipHalfWidth * 1.15, ankleY, ankleZ);
+      leg.hip.parent!.updateWorldMatrix(true, false);
+      const hipW = _ikShoulder;
+      leg.hip.getWorldPosition(hipW);
+      const dy = ankleTarget.y - hipW.y;
+      const dz = ankleTarget.z - hipW.z;
+      const legWorldAngleX = Math.atan2(-dz, -dy);
+      leg.hip.rotation.set(legWorldAngleX - torsoTilt, 0, sign * 0.03);
+      leg.knee.rotation.set(0.04, 0, 0);
+      leg.foot.ankle.rotation.set(-0.35 - legWorldAngleX, 0, 0);
+      leg.foot.forefootPivot.rotation.set(-Math.PI * 0.5 + 0.35, 0, 0);
+      leg.foot.bigToePivot.rotation.set(0, 0, 0);
+      leg.foot.lesserToesPivot.rotation.set(0, 0, 0);
+    }
+
     for (const [arm, sign] of [
       [leftArm, 1],
       [rightArm, -1],
     ] as const) {
-      arm.shoulder.rotation.set(shPitch, 0, sign * THREE.MathUtils.lerp(0.12, armAbduct + 0.25, tDown));
-      arm.elbow.rotation.set(-elbowBend, 0, 0);
-      arm.wrist.rotation.set(-0.9, 0, 0);
+      _ikWristTarget.set(sign * handX, handY, handZ);
+      _ikElbowPole.set(sign * 0.58, 0.25, -0.78);
+      solvePlantedArmIK(rig, arm, sign, _ikWristTarget, _ikElbowPole, 0.08);
     }
     return;
   }
@@ -187,81 +408,114 @@ function posePushupBase(
   const isKnee = v === 'knee';
   const isScap = v === 'scapular';
 
-  // Height of body keeps hands AND toes planted cleanly on top of the mat (zero clipping!)
-  const highY = isDecline ? 0.62 : isKnee ? 0.48 : 0.49;
-  const lowY = isDecline ? 0.34 : isKnee ? 0.25 : 0.28;
-  const chestDrop = isScap ? (options.scapularGlide ?? 0) * 0.045 : tDown;
-  const bodyY = isScap ? highY - chestDrop : THREE.MathUtils.lerp(highY, lowY, tDown);
+  const g = isScap ? (options.scapularGlide ?? 0) : 0; // -1 protract, +1 retract
+  const topShY = isDecline ? 0.56 : isKnee ? 0.555 : 0.56;
+  const botShY = isDecline ? 0.25 : isKnee ? 0.24 : 0.25;
+  const shY = isScap ? 0.545 - g * 0.022 : THREE.MathUtils.lerp(topShY, botShY, tDown);
 
-  root.rotation.set(Math.PI / 2, 0, 0);
-  root.position.set(0, bodyY, 0.05);
-  pelvis.position.set(0, 0, 0);
-
-  // Pitch body slightly (head higher than feet) so BOTH hands and toes anchor flush on the mat!
-  const bodyTilt = isDecline ? 0.08 : isKnee ? -0.14 : -0.18;
-  const repTilt = isScap ? 0 : tDown * 0.14;
-  pelvis.rotation.set(bodyTilt + repTilt, 0, 0);
-  lumbar.rotation.set(0, 0, 0);
-  neck.rotation.set(-0.78, 0, 0); // Neutral gaze slightly ahead of hands
+  const handY = MAT_TOP + PALM_OFFSET;
+  const handX =
+    v === 'wide' ? 0.34 : v === 'diamond' ? 0.075 : isScap ? 0.212 : 0.235;
+  const handYaw = v === 'diamond' ? 0.45 : v === 'wide' ? -0.08 : 0.06;
 
   if (isKnee) {
-    leftLeg.hip.rotation.set(0.06, 0, 0.08);
-    rightLeg.hip.rotation.set(0.06, 0, -0.08);
-    leftLeg.knee.rotation.set(1.22, 0, 0);
-    rightLeg.knee.rotation.set(1.22, 0, 0);
-  } else {
-    leftLeg.hip.rotation.set(0.02, 0, 0.06);
-    rightLeg.hip.rotation.set(0.02, 0, -0.06);
-    leftLeg.knee.rotation.set(0.04, 0, 0);
-    rightLeg.knee.rotation.set(0.04, 0, 0);
-    // Toes tucked firmly against mat/step
-    leftLeg.foot.ankle.rotation.set(-0.98, 0, 0);
-    rightLeg.foot.ankle.rotation.set(-0.98, 0, 0);
-    leftLeg.foot.forefootPivot.rotation.set(-0.72, 0, 0);
-    rightLeg.foot.forefootPivot.rotation.set(-0.72, 0, 0);
+    // Pivot strictly around grounded knees at y = MAT_TOP + KNEE_RADIUS
+    const kneeY = MAT_TOP + KNEE_RADIUS;
+    const kneeZ = -0.32;
+    const topSin = (topShY - kneeY) / D_KNEE_TO_SHOULDER;
+    const topCos = Math.sqrt(Math.max(0.01, 1 - topSin * topSin));
+    const handZ = kneeZ + D_KNEE_TO_SHOULDER * topCos - 0.015;
+
+    const theta = placeAnchoredPlank(
+      rig,
+      kneeY,
+      kneeZ,
+      shY,
+      D_KNEE_TO_SHOULDER,
+      D_KNEE_TO_PELVIS,
+    );
+
+    for (const [leg, sign] of [
+      [leftLeg, 1],
+      [rightLeg, -1],
+    ] as const) {
+      leg.hip.rotation.set(0, 0, sign * 0.04);
+      leg.knee.rotation.set(1.28 + theta * 0.55, 0, 0); // Shins lifted cleanly off mat
+      leg.foot.ankle.rotation.set(0.32, 0, 0);
+      leg.foot.forefootPivot.rotation.set(0, 0, 0);
+    }
+
+    for (const [arm, sign] of [
+      [leftArm, 1],
+      [rightArm, -1],
+    ] as const) {
+      _ikWristTarget.set(sign * handX, handY, handZ);
+      _ikElbowPole.set(sign * 0.66, 0.05, -0.75);
+      solvePlantedArmIK(rig, arm, sign, _ikWristTarget, _ikElbowPole, handYaw);
+    }
+    return;
+  }
+
+  // Straight-body plank pivoted around grounded toes (mat or low bench for decline)
+  const ankleY = isDecline ? BENCH_LOW_TOP + ANKLE_FLOOR_OFFSET : MAT_TOP + ANKLE_FLOOR_OFFSET;
+  const topSin = (topShY - ankleY) / D_ANKLE_TO_SHOULDER;
+  const topCos = Math.sqrt(Math.max(0.01, 1 - topSin * topSin));
+  const ankleZ = isDecline ? BENCH_LOW_Z : -0.66;
+  const handZ = ankleZ + D_ANKLE_TO_SHOULDER * topCos - 0.015;
+
+  const theta = placeAnchoredPlank(
+    rig,
+    ankleY,
+    ankleZ,
+    shY,
+    D_ANKLE_TO_SHOULDER,
+    D_ANKLE_TO_PELVIS,
+  );
+
+  for (const [leg, sign] of [
+    [leftLeg, 1],
+    [rightLeg, -1],
+  ] as const) {
+    leg.hip.rotation.set(0, 0, sign * 0.025);
+    leg.knee.rotation.set(0.02, 0, 0);
+    plantTuckedToes(leg, theta);
   }
 
   if (isScap) {
-    // CRITICAL BIOMECHANICS: Elbows locked STRAIGHT (~0.04 rad), ONLY scapular plates glide!
-    // g = +1 -> retraction (shoulder blades pull TOGETHER toward spine, chest drops slightly)
-    // g = -1 -> protraction (shoulder blades push APART wrapping ribs, upper back rounds slightly)
-    const g = options.scapularGlide ?? 0; // -1 (protracted) to +1 (retracted)
-    rig.thoracic.rotation.set(-g * 0.04, 0, 0);
+    // Pure scapular protraction (-1) ↔ retraction (+1) with straight locked elbows!
+    // In prone frame, +Z points down toward mat, so +g drops chest toward floor while blades pinch.
+    rig.thoracic.rotation.set(-g * 0.028, 0, 0);
     for (const [arm, sign] of [
       [leftArm, 1],
       [rightArm, -1],
     ] as const) {
       arm.scapula.position.set(
-        sign * (rig.dims.shoulderHalfWidth - g * 0.032),
+        sign * (rig.dims.shoulderHalfWidth - g * 0.024),
         0.365,
-        -0.005 - g * 0.038,
+        -0.005 + g * 0.026,
       );
       arm.scapulaPlate.position.set(
         -sign * (0.105 - g * 0.036),
         -0.035,
-        -0.094 - g * 0.012,
+        -0.094 - g * 0.014,
       );
-      arm.shoulder.rotation.set(-1.52, 0, sign * 0.04);
-      arm.elbow.rotation.set(-0.04, 0, 0); // LOCKED straight!
-      arm.wrist.rotation.set(-1.45, 0, 0);
+      _ikWristTarget.set(sign * handX, handY, handZ);
+      _ikElbowPole.set(sign * 0.6, 0.05, -0.8);
+      solvePlantedArmIK(rig, arm, sign, _ikWristTarget, _ikElbowPole, 0.04);
     }
     return;
   }
 
-  // Standard bent-elbow push-up press mechanics
-  const elbowBend = THREE.MathUtils.lerp(0.14, 1.62, tDown);
-  const shPitch = THREE.MathUtils.lerp(-1.48, -0.45, tDown);
+  // Natural elbow track angle: ~45° back/out for strict, tucked close for diamond, wider for wide
+  const poleX = v === 'diamond' ? 0.34 : v === 'wide' ? 0.85 : 0.66;
+  const poleZ = v === 'diamond' ? -0.94 : v === 'wide' ? -0.52 : -0.75;
   for (const [arm, sign] of [
     [leftArm, 1],
     [rightArm, -1],
   ] as const) {
-    arm.shoulder.rotation.set(
-      shPitch,
-      sign * THREE.MathUtils.lerp(0, shoulderOut * 0.3, tDown),
-      sign * THREE.MathUtils.lerp(armAbduct * 0.35, armAbduct + shoulderOut * 0.38, tDown),
-    );
-    arm.elbow.rotation.set(-elbowBend, 0, 0);
-    arm.wrist.rotation.set(-1.28, sign * wristFlare, 0);
+    _ikWristTarget.set(sign * handX, handY, handZ);
+    _ikElbowPole.set(sign * poleX, 0.04, poleZ);
+    solvePlantedArmIK(rig, arm, sign, _ikWristTarget, _ikElbowPole, handYaw);
   }
 }
 

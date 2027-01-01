@@ -3,7 +3,7 @@ import { getWorkoutSoundEnabled, setWorkoutSoundEnabled } from './workoutFeedbac
 
 export type WorkoutMode = 'reps' | 'time';
 export type VoiceEngine = 'device' | 'natural';
-export type PrepTimerSeconds = 0 | 5 | 10 | 15;
+export type PrepTimerSeconds = 0 | 5 | 10 | 15 | 20 | 30;
 export type RestTimerPreset = number | null; // null = follow plan prescription
 
 export interface AppSettings {
@@ -12,6 +12,7 @@ export interface AppSettings {
   prepTimerSeconds: PrepTimerSeconds;
   soundEnabled: boolean;
   voiceEnabled: boolean;
+  audioVolume: number; // 0..1 master volume for chimes & voice guidance
   voiceEngine: VoiceEngine;
   voiceURI: string | null;
   keepScreenOn: boolean;
@@ -37,15 +38,23 @@ export const PREP_TIMER_OPTIONS: { value: PrepTimerSeconds; label: string }[] = 
   { value: 5, label: '5s' },
   { value: 10, label: '10s' },
   { value: 15, label: '15s' },
+  { value: 20, label: '20s' },
+  { value: 30, label: '30s' },
 ];
+
+export function clampAudioVolume(val: unknown): number {
+  if (typeof val !== 'number' || !Number.isFinite(val)) return 0.85;
+  return Math.min(1, Math.max(0, Math.round(val * 100) / 100));
+}
 
 export function getDefaultAppSettings(): AppSettings {
   return {
     workoutMode: 'reps',
     restTimerSeconds: null,
-    prepTimerSeconds: 0,
+    prepTimerSeconds: 15,
     soundEnabled: getWorkoutSoundEnabled(),
     voiceEnabled: false,
+    audioVolume: 0.85,
     voiceEngine: 'device',
     voiceURI: null,
     keepScreenOn: false,
@@ -78,13 +87,19 @@ export function sanitizeAppSettings(raw: unknown): AppSettings {
       : null;
 
   const prepTimerSeconds: PrepTimerSeconds =
-    obj.prepTimerSeconds === 5 || obj.prepTimerSeconds === 10 || obj.prepTimerSeconds === 15
+    obj.prepTimerSeconds === 0 ||
+    obj.prepTimerSeconds === 5 ||
+    obj.prepTimerSeconds === 10 ||
+    obj.prepTimerSeconds === 15 ||
+    obj.prepTimerSeconds === 20 ||
+    obj.prepTimerSeconds === 30
       ? obj.prepTimerSeconds
-      : 0;
+      : defaults.prepTimerSeconds;
 
   const soundEnabled =
     typeof obj.soundEnabled === 'boolean' ? obj.soundEnabled : defaults.soundEnabled;
   const voiceEnabled = typeof obj.voiceEnabled === 'boolean' ? obj.voiceEnabled : false;
+  const audioVolume = clampAudioVolume(obj.audioVolume);
   const voiceEngine: VoiceEngine = obj.voiceEngine === 'natural' ? 'natural' : 'device';
   const voiceURI =
     typeof obj.voiceURI === 'string' && obj.voiceURI.trim().length > 0
@@ -105,6 +120,7 @@ export function sanitizeAppSettings(raw: unknown): AppSettings {
     prepTimerSeconds,
     soundEnabled,
     voiceEnabled,
+    audioVolume,
     voiceEngine,
     voiceURI,
     keepScreenOn,

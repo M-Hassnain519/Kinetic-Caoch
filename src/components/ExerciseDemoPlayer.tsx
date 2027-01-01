@@ -8,7 +8,21 @@ import {
 import { ExerciseVisual } from './ExerciseVisual';
 import type { VisualAssetKey } from '../types/fitness';
 
-const Exercise3DCanvas = lazy(() => import('./three/Exercise3DCanvas'));
+let exercise3DImportPromise: Promise<typeof import('./three/Exercise3DCanvas')> | null = null;
+
+function loadExercise3DModule() {
+  if (!exercise3DImportPromise) {
+    exercise3DImportPromise = import('./three/Exercise3DCanvas');
+  }
+  return exercise3DImportPromise;
+}
+
+/** Kick off the Three.js demo chunk download early so opening the workout player feels instant. */
+export function preloadExercise3DDemo(): void {
+  void loadExercise3DModule();
+}
+
+const Exercise3DCanvas = lazy(() => loadExercise3DModule());
 
 const SPEED_OPTIONS = [0.5, 1, 1.5] as const;
 
@@ -39,6 +53,8 @@ export interface ExerciseDemoPlayerProps {
   /** External pause sync (e.g., Workout Player paused state) */
   paused?: boolean;
   compact?: boolean;
+  /** Streamlined full-bleed stage mode used by the focused Push-up Workout Player */
+  minimal?: boolean;
   aspectClass?: string;
   fallbackText?: string;
 }
@@ -69,6 +85,7 @@ export const ExerciseDemoPlayer: React.FC<ExerciseDemoPlayerProps> = ({
   visualKey,
   paused: externalPaused = false,
   compact = false,
+  minimal = false,
   aspectClass = 'aspect-[4/3] sm:aspect-[16/10]',
   fallbackText,
 }) => {
@@ -115,12 +132,14 @@ export const ExerciseDemoPlayer: React.FC<ExerciseDemoPlayerProps> = ({
   // If no 3D spec exists or WebGL failed/unavailable, render honest 2D fallback
   if (!spec || webglFailed) {
     return (
-      <div className="space-y-1.5">
-        <div
-          className={`relative w-full overflow-hidden rounded-2xl border border-slate-200 dark:border-slate-800 ${aspectClass}`}
-        >
-          {fallback2D}
-        </div>
+      <div
+        className={`relative w-full overflow-hidden ${
+          minimal
+            ? aspectClass
+            : `rounded-2xl border border-slate-200 dark:border-slate-800 ${aspectClass}`
+        }`}
+      >
+        {fallback2D}
       </div>
     );
   }
@@ -128,6 +147,86 @@ export const ExerciseDemoPlayer: React.FC<ExerciseDemoPlayerProps> = ({
   const handleCycleSpeed = () => {
     setSpeedIdx((prev) => (prev + 1) % SPEED_OPTIONS.length);
   };
+
+  if (minimal) {
+    return (
+      <div
+        className={`relative w-full overflow-hidden rounded-2xl bg-[#eef2f1] dark:bg-[#0f161a] ${aspectClass}`}
+      >
+        <CanvasErrorBoundary fallback={fallback2D}>
+          <Suspense
+            fallback={
+              <div className="flex h-full w-full flex-col items-center justify-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                <div className="h-5 w-5 rounded-full border-2 border-[#087F73]/30 border-t-[#087F73] animate-spin" />
+                <span>Preparing 3D demo…</span>
+              </div>
+            }
+          >
+            <Exercise3DCanvas
+              exerciseId={exerciseId}
+              paused={effectivePaused}
+              speed={speed}
+              cameraPreset={cameraPreset}
+              replayToken={replayToken}
+              theme={theme}
+              onPhaseChange={setPhaseLabel}
+              onWebGLError={() => setWebglFailed(true)}
+            />
+          </Suspense>
+        </CanvasErrorBoundary>
+
+        {/* Static top-left phase cue — no blur over WebGL */}
+        <div className="pointer-events-none absolute top-2.5 left-2.5 max-w-[70%] rounded-lg bg-white/92 px-2.5 py-1 text-[11px] font-semibold text-[#101B3D] shadow-sm dark:bg-slate-900/92 dark:text-slate-100 truncate">
+          {effectivePaused ? 'Paused' : phaseLabel}
+        </div>
+
+        {/* Compact top-right camera switcher */}
+        <div
+          className="absolute top-2.5 right-2.5 flex items-center gap-1"
+          role="group"
+          aria-label="Camera angles"
+        >
+          {spec.availableCameras.slice(0, 3).map((cam) => {
+            const active = cameraPreset === cam;
+            return (
+              <button
+                key={cam}
+                type="button"
+                onClick={() => setCameraPreset(cam)}
+                className={`min-h-[28px] rounded-md px-2 text-[10px] font-semibold transition-colors ${
+                  active
+                    ? 'bg-[#087F73] text-white shadow-sm'
+                    : 'bg-white/90 text-slate-700 hover:bg-white dark:bg-slate-900/90 dark:text-slate-200'
+                }`}
+              >
+                {CAMERA_PRESET_LABELS[cam]}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Subtle bottom-right playback micro-controls */}
+        <div className="absolute bottom-2.5 right-2.5 flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => setReplayToken((n) => n + 1)}
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-white/90 text-[#101B3D] shadow-sm hover:bg-white dark:bg-slate-900/90 dark:text-slate-100"
+            aria-label="Replay demonstration"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={handleCycleSpeed}
+            className="inline-flex h-8 items-center rounded-lg bg-white/90 px-2 text-[11px] font-bold tabular-nums text-[#101B3D] shadow-sm hover:bg-white dark:bg-slate-900/90 dark:text-slate-100"
+            aria-label={`Playback speed ${speed}x`}
+          >
+            {speed}×
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-2">

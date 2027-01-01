@@ -50,7 +50,17 @@ export function unlockWorkoutAudio(): void {
   }
 }
 
-function playTones(tones: { freq: number; start: number; dur: number; peak?: number }[]): void {
+function normalizeVolume(volume?: number): number {
+  if (typeof volume !== 'number' || !Number.isFinite(volume)) return 0.85;
+  return Math.min(1, Math.max(0, volume));
+}
+
+function playTones(
+  tones: { freq: number; start: number; dur: number; peak?: number }[],
+  volume = 0.85,
+): void {
+  const vol = normalizeVolume(volume);
+  if (vol <= 0.001) return;
   try {
     const Ctx = getAudioContextClass();
     if (!Ctx) return;
@@ -63,12 +73,13 @@ function playTones(tones: { freq: number; start: number; dur: number; peak?: num
     }
     const now = ctx.currentTime;
     for (const tone of tones) {
+      const peak = Math.max(0.0002, (tone.peak ?? 0.11) * vol);
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.type = 'sine';
       osc.frequency.setValueAtTime(tone.freq, now + tone.start);
       gain.gain.setValueAtTime(0.0001, now + tone.start);
-      gain.gain.exponentialRampToValueAtTime(tone.peak ?? 0.11, now + tone.start + 0.02);
+      gain.gain.exponentialRampToValueAtTime(peak, now + tone.start + 0.02);
       gain.gain.exponentialRampToValueAtTime(0.0001, now + tone.start + tone.dur);
       osc.connect(gain);
       gain.connect(ctx.destination);
@@ -84,7 +95,7 @@ function playTones(tones: { freq: number; start: number; dur: number; peak?: num
  * Plays a gentle two-tone chime and optional haptic pulse when a rest timer completes.
  * Never throws and degrades silently when permissions or APIs are unavailable.
  */
-export function triggerRestCompleteFeedback(soundEnabled: boolean): void {
+export function triggerRestCompleteFeedback(soundEnabled: boolean, volume?: number): void {
   try {
     if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
       navigator.vibrate([120, 60, 160]);
@@ -94,29 +105,68 @@ export function triggerRestCompleteFeedback(soundEnabled: boolean): void {
   }
 
   if (!soundEnabled) return;
-  playTones([
-    { freq: 587.33, start: 0, dur: 0.14 }, // D5
-    { freq: 880, start: 0.16, dur: 0.22 }, // A5
-  ]);
+  playTones(
+    [
+      { freq: 587.33, start: 0, dur: 0.14 }, // D5
+      { freq: 880, start: 0.16, dur: 0.22 }, // A5
+    ],
+    volume,
+  );
 }
 
-export function playTestChime(): void {
+export function playTestChime(volume?: number): void {
   unlockWorkoutAudio();
-  playTones([
-    { freq: 587.33, start: 0, dur: 0.14, peak: 0.12 },
-    { freq: 880, start: 0.16, dur: 0.24, peak: 0.12 },
-  ]);
+  playTones(
+    [
+      { freq: 587.33, start: 0, dur: 0.14, peak: 0.12 },
+      { freq: 880, start: 0.16, dur: 0.24, peak: 0.12 },
+    ],
+    volume,
+  );
 }
 
-export function playPrepTick(isGo: boolean, soundEnabled: boolean): void {
+export function playSetCompleteChime(soundEnabled: boolean, volume?: number): void {
+  try {
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      navigator.vibrate(45);
+    }
+  } catch {
+    // Ignore vibration errors
+  }
+  if (!soundEnabled) return;
+  playTones(
+    [
+      { freq: 523.25, start: 0, dur: 0.08, peak: 0.09 }, // C5
+      { freq: 659.25, start: 0.085, dur: 0.14, peak: 0.1 }, // E5
+    ],
+    volume,
+  );
+}
+
+export function playWorkoutCompleteChime(soundEnabled: boolean, volume?: number): void {
+  if (!soundEnabled) return;
+  playTones(
+    [
+      { freq: 523.25, start: 0, dur: 0.12, peak: 0.1 },
+      { freq: 659.25, start: 0.11, dur: 0.12, peak: 0.1 },
+      { freq: 783.99, start: 0.22, dur: 0.24, peak: 0.12 },
+    ],
+    volume,
+  );
+}
+
+export function playPrepTick(isGo: boolean, soundEnabled: boolean, volume?: number): void {
   if (!soundEnabled) return;
   if (isGo) {
-    playTones([
-      { freq: 659.25, start: 0, dur: 0.12, peak: 0.1 },
-      { freq: 987.77, start: 0.13, dur: 0.22, peak: 0.12 },
-    ]);
+    playTones(
+      [
+        { freq: 659.25, start: 0, dur: 0.12, peak: 0.1 },
+        { freq: 987.77, start: 0.13, dur: 0.22, peak: 0.12 },
+      ],
+      volume,
+    );
   } else {
-    playTones([{ freq: 523.25, start: 0, dur: 0.09, peak: 0.08 }]);
+    playTones([{ freq: 523.25, start: 0, dur: 0.09, peak: 0.08 }], volume);
   }
 }
 
@@ -125,6 +175,9 @@ export interface VoiceCueOptions {
   engine: 'device' | 'natural';
   voiceURI?: string | null;
   lang?: string;
+  volume?: number;
+  /** When false, avoids cancelling an actively speaking cue for minor ticks */
+  interrupt?: boolean;
 }
 
 const NATURAL_VOICE_RE =
@@ -141,19 +194,28 @@ export function stopSpeech(): void {
 }
 
 export function speakCoachingCue(text: string, opts: VoiceCueOptions): boolean {
-  if (!opts.enabled || !text.trim()) return false;
+  const clean = text.trim();
+  if (!opts.enabled || !clean) return false;
+  const vol = normalizeVolume(opts.volume);
+  if (vol <= 0.001) return false;
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) return false;
 
   try {
     const synth = window.speechSynthesis;
-    synth.cancel();
+    if (opts.interrupt === false && synth.speaking) {
+      return false;
+    }
+    if (opts.interrupt !== false) {
+      synth.cancel();
+    }
 
-    const utterance = new SpeechSynthesisUtterance(text);
+    const utterance = new SpeechSynthesisUtterance(clean);
     const voices = synth.getVoices();
     const targetLang = opts.lang || 'en-US';
     utterance.lang = targetLang;
     utterance.rate = 0.98;
     utterance.pitch = 1.0;
+    utterance.volume = vol;
 
     if (voices.length > 0) {
       let chosen: SpeechSynthesisVoice | undefined;
@@ -162,7 +224,9 @@ export function speakCoachingCue(text: string, opts: VoiceCueOptions): boolean {
       }
       if (!chosen && opts.engine === 'natural') {
         chosen = voices.find(
-          (v) => v.lang.toLowerCase().startsWith(targetLang.slice(0, 2).toLowerCase()) && NATURAL_VOICE_RE.test(v.name),
+          (v) =>
+            v.lang.toLowerCase().startsWith(targetLang.slice(0, 2).toLowerCase()) &&
+            NATURAL_VOICE_RE.test(v.name),
         );
       }
       if (!chosen) {

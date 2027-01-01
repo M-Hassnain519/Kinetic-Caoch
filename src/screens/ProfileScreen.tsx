@@ -1251,7 +1251,7 @@ export const ProfileScreen: React.FC = () => {
             <div className="flex items-center gap-2.5 shrink-0">
               <button
                 type="button"
-                onClick={playTestChime}
+                onClick={() => playTestChime(settings.audioVolume)}
                 className="min-h-[34px] px-2.5 rounded-lg bg-[#F4F7FA] dark:bg-[#16233D] border border-[#101B3D]/10 dark:border-white/10 text-[11px] font-semibold text-[#101B3D] dark:text-white cursor-pointer"
               >
                 Test

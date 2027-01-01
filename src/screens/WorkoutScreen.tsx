@@ -44,6 +44,7 @@ import {
 } from '../lib/pushupWeekly';
 import { buildLocalAdaptation, buildPushupWeekLocal } from '../utils/planGenerator';
 import { ExerciseDemoPlayer } from '../components/ExerciseDemoPlayer';
+import { PushupWorkoutPlayer } from '../components/PushupWorkoutPlayer';
 import {
   computeWorkoutBestByMetric,
   computeWorkoutBestRepsOnly,
@@ -169,7 +170,16 @@ function hydrateDraftExercises(draftExercises: LoggedExercise[]): LoggedExercise
   });
 }
 
-export const WorkoutScreen: React.FC<WorkoutScreenProps> = ({
+export const WorkoutScreen: React.FC<WorkoutScreenProps> = (props) => {
+  const isPushupOnlyGoal =
+    props.plan.goalId === 'pushups' && !/full\s*body/i.test(props.plan.goalTitle);
+  if (isPushupOnlyGoal) {
+    return <PushupWorkoutPlayer {...props} />;
+  }
+  return <LegacyWorkoutScreen {...props} />;
+};
+
+const LegacyWorkoutScreen: React.FC<WorkoutScreenProps> = ({
   plan,
   weekNumber,
   day,
