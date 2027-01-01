@@ -24,10 +24,8 @@ import {
 import { useApp } from '../context/AppContext';
 import { getExerciseById } from '../data/exercises';
 import { requestAIAdaptation, requestPushupWeekAI } from '../lib/api';
-import { sanitizeDocId } from '../lib/syncEngine';
 import {
   canLaunchPlanDay,
-  getNextWorkoutAttemptId,
   isWorkoutLogFullCompletion,
   resolveRecordSyncStatus,
 } from '../lib/progressionRules';
@@ -39,6 +37,13 @@ import {
   PUSHUP_TOTAL_WEEKS,
   summarizePreviousWeekForAI,
 } from '../lib/pushupWeekly';
+import {
+  findCompletedPushupSessionLog,
+  getPushupPartialLogId,
+  getPushupStableAttemptId,
+  getPushupStableLogId,
+  isPushupDayCompleted,
+} from '../lib/pushupSession';
 import { buildLocalAdaptation, buildPushupWeekLocal } from '../utils/planGenerator';
 import { ExerciseDemoPlayer, preloadExercise3DDemo } from './ExerciseDemoPlayer';
 import {
@@ -227,22 +232,31 @@ export const PushupWorkoutPlayer: React.FC<PushupWorkoutPlayerProps> = ({
     preloadExercise3DDemo();
   }, []);
 
-  const isSundayPushupTest = Boolean(day.isWeeklyTest);
   const livePlan = plans.find((p) => p.id === plan.id) || plan;
+  const liveWeek = livePlan.weeks.find((w) => w.weekNumber === weekNumber);
+  const liveDay = liveWeek?.days.find((d) => d.id === day.id) || day;
+  const isSundayPushupTest = Boolean(liveDay.isWeeklyTest);
   const previousTestBaseline =
-    typeof day.previousMaxReps === 'number'
-      ? day.previousMaxReps
+    typeof liveDay.previousMaxReps === 'number'
+      ? liveDay.previousMaxReps
       : getPushupInitialMax(livePlan);
   const originalPushupTarget = getPushupOriginalTarget(livePlan);
   const initialPushupMax = getPushupInitialMax(livePlan);
   const resolvedProgramDay =
-    programDay ?? day.programDay ?? (weekNumber - 1) * 7 + (day.weekDay || 1);
+    programDay ?? liveDay.programDay ?? (weekNumber - 1) * 7 + (liveDay.weekDay || 1);
+
+  const completedLog = useMemo(
+    () => findCompletedPushupSessionLog(workouts, livePlan.id, weekNumber, liveDay.id),
+    [workouts, livePlan.id, weekNumber, liveDay.id],
+  );
+  const isAlreadyCompleted = Boolean(liveDay.completed || completedLog);
 
   const matchesDraft = Boolean(
-    initialDraft &&
-      initialDraft.planId === plan.id &&
+    !isAlreadyCompleted &&
+      initialDraft &&
+      initialDraft.planId === livePlan.id &&
       initialDraft.weekNumber === weekNumber &&
-      initialDraft.dayId === day.id,
+      initialDraft.dayId === liveDay.id,
   );
   const draftWasStarted = Boolean(
     matchesDraft &&
@@ -253,15 +267,16 @@ export const PushupWorkoutPlayer: React.FC<PushupWorkoutPlayerProps> = ({
   );
 
   const accessCheck = useMemo(
-    () => canLaunchPlanDay(plan, weekNumber, day.id, workouts, initialDraft),
-    [plan, weekNumber, day.id, workouts, initialDraft],
+    () => canLaunchPlanDay(livePlan, weekNumber, liveDay.id, workouts, isAlreadyCompleted ? null : initialDraft),
+    [livePlan, weekNumber, liveDay.id, workouts, initialDraft, isAlreadyCompleted],
   );
 
   const attemptIdRef = useRef<string>(
     matchesDraft && initialDraft?.attemptId
       ? initialDraft.attemptId
-      : getNextWorkoutAttemptId(plan.id, weekNumber, day.id, Boolean(day.completed), workouts),
+      : getPushupStableAttemptId(livePlan.id, weekNumber, liveDay.id),
   );
+  const startingRef = useRef<boolean>(false);
 
   const [exercises, setExercises] = useState<LoggedExercise[]>(() =>
     matchesDraft && initialDraft?.exercises?.length
@@ -536,16 +551,16 @@ export const PushupWorkoutPlayer: React.FC<PushupWorkoutPlayerProps> = ({
   // Persist draft cleanly so refresh/navigation preserves exact state
   const persistDraftNow = useCallback(
     (overrides?: Partial<ActiveWorkoutDraft>) => {
-      if (phase === 'summary' || completedRef.current) return;
+      if (phase === 'summary' || completedRef.current || isAlreadyCompleted) return;
       const isActivelyRunning =
         !paused && started && phase === 'active' && runStartedAtRef.current !== null;
       const savedElapsed = isActivelyRunning ? accumulatedRef.current : computeLiveElapsed();
       setActiveDraft({
-        planId: plan.id,
-        goalId: plan.goalId,
+        planId: livePlan.id,
+        goalId: livePlan.goalId,
         weekNumber,
-        dayId: day.id,
-        dayTitle: day.title,
+        dayId: liveDay.id,
+        dayTitle: liveDay.title,
         programDay: resolvedProgramDay,
         attemptId: attemptIdRef.current,
         startedAt: Date.now() - computeLiveElapsed() * 1000,
@@ -566,13 +581,14 @@ export const PushupWorkoutPlayer: React.FC<PushupWorkoutPlayerProps> = ({
     [
       computeLiveElapsed,
       currentIdx,
-      day.id,
-      day.title,
       exercises,
+      isAlreadyCompleted,
+      liveDay.id,
+      liveDay.title,
+      livePlan.goalId,
+      livePlan.id,
       paused,
       phase,
-      plan.goalId,
-      plan.id,
       resolvedProgramDay,
       restPausedLocal,
       setActiveDraft,
@@ -582,6 +598,7 @@ export const PushupWorkoutPlayer: React.FC<PushupWorkoutPlayerProps> = ({
   );
 
   useEffect(() => {
+    if (isAlreadyCompleted) return;
     if (!started && (phase === 'ready' || phase === 'prep')) return;
     if (!accessCheck.allowed && phase !== 'summary') return;
     persistDraftNow();
@@ -596,6 +613,7 @@ export const PushupWorkoutPlayer: React.FC<PushupWorkoutPlayerProps> = ({
     restRemainingPaused,
     restPausedLocal,
     accessCheck.allowed,
+    isAlreadyCompleted,
     persistDraftNow,
   ]);
 
@@ -638,7 +656,19 @@ export const PushupWorkoutPlayer: React.FC<PushupWorkoutPlayerProps> = ({
   }, [day.exercises, day.title]);
 
   const handleStartWorkout = () => {
+    if (isAlreadyCompleted || startingRef.current) return;
+    startingRef.current = true;
     unlockWorkoutAudio();
+    if (draftWasStarted || completedSetsTotal > 0 || elapsedSec > 0) {
+      const now = Date.now();
+      setStarted(true);
+      setPaused(false);
+      setRunStartedAt(now);
+      runStartedAtRef.current = now;
+      setPhase('active');
+      startingRef.current = false;
+      return;
+    }
     const prepSec = appSettings.prepTimerSeconds;
     if (prepSec > 0 && phase === 'ready') {
       const endAt = Date.now() + prepSec * 1000;
@@ -646,11 +676,15 @@ export const PushupWorkoutPlayer: React.FC<PushupWorkoutPlayerProps> = ({
       setPrepEndAt(endAt);
       setPrepRemaining(prepSec);
       setPhase('prep');
-      const firstExName = getExerciseById(day.exercises[0]?.exerciseId || '')?.name || day.title;
+      const firstExName = getExerciseById(liveDay.exercises[0]?.exerciseId || '')?.name || liveDay.title;
       speakCoachingCue(`Get ready. First exercise: ${firstExName}.`, voiceOptsRef.current);
+      window.setTimeout(() => {
+        startingRef.current = false;
+      }, 300);
       return;
     }
     beginActiveSession();
+    startingRef.current = false;
   };
 
   // Timestamp-anchored Preparation Countdown (15s default — never starts exercise timer early!)
@@ -960,6 +994,7 @@ export const PushupWorkoutPlayer: React.FC<PushupWorkoutPlayerProps> = ({
     setExercises(nextExercises);
     exercisesRef.current = nextExercises;
     setFinishGuard(null);
+    persistDraftNow({ exercises: nextExercises, started: true, phase: 'active' });
 
     playSetCompleteChime(soundEnabledRef.current, audioVolumeRef.current);
 
@@ -995,27 +1030,38 @@ export const PushupWorkoutPlayer: React.FC<PushupWorkoutPlayerProps> = ({
     const target = exercises[exIndex];
     if (!target || target.sets.some((s) => s.completed)) return;
     const willSkip = !target.skipped;
-    setExercises((prev) => prev.map((ex, ei) => (ei === exIndex ? { ...ex, skipped: willSkip } : ex)));
+    const nextExercises = exercises.map((ex, ei) =>
+      ei === exIndex ? { ...ex, skipped: willSkip } : ex,
+    );
+    const nextIndex = willSkip && exIndex < exercises.length - 1 ? exIndex + 1 : currentIdx;
+    setExercises(nextExercises);
+    exercisesRef.current = nextExercises;
     setFinishGuard(null);
     if (willSkip) {
       finishRestNow(false);
-      if (exIndex < exercises.length - 1) {
-        setCurrentIdx(exIndex + 1);
+      if (nextIndex !== currentIdx) {
+        setCurrentIdx(nextIndex);
       }
     }
+    persistDraftNow({
+      exercises: nextExercises,
+      currentExerciseIndex: nextIndex,
+      started: true,
+    });
   };
 
   const handleUndoLastSet = (exIndex: number, setIndex: number) => {
-    setExercises((prev) =>
-      prev.map((ex, ei) =>
-        ei === exIndex
-          ? {
-              ...ex,
-              sets: ex.sets.map((s, si) => (si === setIndex ? { ...s, completed: false } : s)),
-            }
-          : ex,
-      ),
+    const nextExercises = exercises.map((ex, ei) =>
+      ei === exIndex
+        ? {
+            ...ex,
+            sets: ex.sets.map((s, si) => (si === setIndex ? { ...s, completed: false } : s)),
+          }
+        : ex,
     );
+    setExercises(nextExercises);
+    exercisesRef.current = nextExercises;
+    persistDraftNow({ exercises: nextExercises, started: true });
   };
 
   const handleOpenFinishFlow = () => {
@@ -1042,6 +1088,11 @@ export const PushupWorkoutPlayer: React.FC<PushupWorkoutPlayerProps> = ({
 
   const handleFinishSession = async () => {
     if (submitting || completedRef.current) return;
+    if (isPushupDayCompleted(livePlan, weekNumber, liveDay.id, workouts)) {
+      completedRef.current = true;
+      setActiveDraft(null);
+      return;
+    }
     if (completedSetsTotal === 0) {
       setPhase('active');
       setFinishGuard('empty');
@@ -1127,13 +1178,14 @@ export const PushupWorkoutPlayer: React.FC<PushupWorkoutPlayerProps> = ({
       }
 
       const finalDuration = Math.max(elapsedSec, computeLiveElapsed());
-      const log: WorkoutLog = {
-        id: sanitizeDocId(`log-${attemptIdRef.current}`),
-        goalId: plan.goalId,
-        planId: plan.id,
+      const stableFullLogId = getPushupStableLogId(livePlan.id, weekNumber, liveDay.id);
+      const tempLogForCheck: WorkoutLog = {
+        id: stableFullLogId,
+        goalId: livePlan.goalId,
+        planId: livePlan.id,
         weekNumber,
-        dayId: day.id,
-        dayTitle: day.title,
+        dayId: liveDay.id,
+        dayTitle: liveDay.title,
         durationSeconds: finalDuration,
         exercises: finalizedExercises,
         feedback,
@@ -1141,6 +1193,12 @@ export const PushupWorkoutPlayer: React.FC<PushupWorkoutPlayerProps> = ({
         bestNumericRep: computeWorkoutBestRepsOnly(finalizedExercises),
         createdAt: nowIso,
       };
+      const log: WorkoutLog = isWorkoutLogFullCompletion(tempLogForCheck)
+        ? tempLogForCheck
+        : {
+            ...tempLogForCheck,
+            id: getPushupPartialLogId(livePlan.id, weekNumber, liveDay.id),
+          };
 
       const testExerciseIdx = exercises.length - 1;
       const recordedTestReps =
@@ -1319,6 +1377,395 @@ export const PushupWorkoutPlayer: React.FC<PushupWorkoutPlayerProps> = ({
       </div>
     );
   };
+
+  // Shared helper to generate the next adaptive Push-up week after a Sunday max test
+  const handleGenerateNextPushupWeek = async (recordedMaxReps: number) => {
+    const nextWeekNum = weekNumber + 1;
+    const hasNextWeek = livePlan.weeks.some((w) => w.weekNumber === nextWeekNum);
+    const isFinalWeek = weekNumber >= PUSHUP_TOTAL_WEEKS;
+    if (genNextWeekBusy || isFinalWeek || hasNextWeek) return;
+    setGenNextWeekBusy(true);
+    setGenNextWeekError(null);
+    try {
+      const targetWeekNum = nextWeekNum as 2 | 3 | 4;
+      const prevSummary = summarizePreviousWeekForAI(
+        livePlan,
+        workouts,
+        weekNumber,
+        recordedMaxReps,
+        previousTestBaseline,
+      );
+      const w1Meta = livePlan.weeks.find((w) => w.weekNumber === 1)?.adaptivePushup;
+      const minutesPerDay = w1Meta?.minutesPerDay || 20;
+      const resolvedStartDate =
+        livePlan.startDate || livePlan.createdAt.slice(0, 10) || new Date().toISOString().slice(0, 10);
+      const buildLocalFallback = () =>
+        buildPushupWeekLocal({
+          weekNumber: targetWeekNum,
+          startDate: resolvedStartDate,
+          initialMaxReps: initialPushupMax,
+          previousMaxReps: previousTestBaseline,
+          latestTestMaxReps: recordedMaxReps,
+          testSkipped: false,
+          targetReps: originalPushupTarget,
+          minutesPerDay,
+          experience: profile.experience,
+          equipment: profile.equipment,
+          age: profile.age,
+          heightCm: profile.heightCm,
+          weightKg: profile.weightKg,
+          gender: profile.gender,
+          previousWeekAnalysis: prevSummary.analysis,
+        });
+
+      let nextWeek;
+      let genSource: 'ai' | 'local_engine' = 'local_engine';
+      const isOffline = typeof navigator !== 'undefined' && !navigator.onLine;
+      if (!isOffline) {
+        try {
+          const aiRes = await requestPushupWeekAI({
+            weekNumber: targetWeekNum,
+            startDate: resolvedStartDate,
+            initialMaxReps: initialPushupMax,
+            previousMaxReps: previousTestBaseline,
+            latestTestMaxReps: recordedMaxReps,
+            testSkipped: false,
+            targetReps: originalPushupTarget,
+            minutesPerDay,
+            profile,
+            previousWeekSummary: prevSummary,
+          });
+          nextWeek = aiRes.week;
+          genSource = 'ai';
+        } catch {
+          nextWeek = buildLocalFallback();
+          genSource = 'local_engine';
+        }
+      } else {
+        nextWeek = buildLocalFallback();
+        genSource = 'local_engine';
+      }
+
+      const mergedWeeks = [...livePlan.weeks.filter((w) => w.weekNumber !== targetWeekNum), nextWeek].sort(
+        (a, b) => a.weekNumber - b.weekNumber,
+      );
+      await updatePlan({
+        ...livePlan,
+        weeks: mergedWeeks,
+        status: 'active',
+        updatedAt: new Date().toISOString(),
+      });
+      setGeneratedNextWeekInfo({ weekNumber: targetWeekNum, source: genSource });
+    } catch (err) {
+      setGenNextWeekError(
+        err instanceof Error ? err.message : 'Could not create the next week right now.',
+      );
+    } finally {
+      setGenNextWeekBusy(false);
+    }
+  };
+
+  // ==================== READ-ONLY COMPLETED SESSION REPORT ====================
+  // Reopening a completed Push-up day NEVER starts a fresh workout or creates a duplicate log.
+  if (isAlreadyCompleted && phase !== 'summary') {
+    const completedAtIso =
+      completedLog?.feedback?.completedAt ||
+      completedLog?.createdAt ||
+      liveDay.completedAt ||
+      '';
+    const completedAtLabel = (() => {
+      if (!completedAtIso) return 'Completed';
+      const d = new Date(completedAtIso);
+      if (Number.isNaN(d.getTime())) return 'Completed';
+      return d.toLocaleString(undefined, {
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+        hour: 'numeric',
+        minute: '2-digit',
+      });
+    })();
+    const reportSyncState = completedLog
+      ? resolveRecordSyncStatus({
+          isSignedIn: Boolean(user),
+          entityId: completedLog.id,
+          pendingIds: pendingSyncWorkoutIds,
+          overallSyncStatus: syncStatus,
+        })
+      : user
+        ? 'synced'
+        : 'guest';
+    const reportExercises = completedLog?.exercises || [];
+    const reportSummary = reportExercises.length > 0 ? summarizeWorkoutExercises(reportExercises) : null;
+    const savedRecordedMax =
+      typeof liveDay.recordedTestMaxReps === 'number'
+        ? liveDay.recordedTestMaxReps
+        : typeof completedLog?.bestNumericRep === 'number' && isSundayPushupTest
+          ? completedLog.bestNumericRep
+          : null;
+    const techniqueLabel: Record<string, string> = {
+      strict: 'Strict form',
+      mostly_good: 'Mostly good',
+      fatigued_form: 'Fatigued form',
+      struggled: 'Struggled',
+    };
+
+    return (
+      <div
+        data-testid="pushup-completed-report"
+        className="max-w-xl mx-auto py-3 space-y-4 pb-8 kinetic-screen-enter"
+      >
+        <div className="flex items-center justify-between">
+          <button
+            type="button"
+            onClick={onExit}
+            className="inline-flex items-center gap-1 min-h-[44px] px-2 -ml-2 rounded-lg text-sm font-medium text-[var(--kc-ink-muted)] hover:text-[var(--kc-ink)]"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            <span>Back</span>
+          </button>
+          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-1 text-[11px] font-bold text-[#087F73] dark:text-[#7EE8DA]">
+            <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Completed</span>
+          </span>
+        </div>
+
+        <div className="rounded-2xl bg-gradient-to-br from-[#101B3D] to-[#087F73] p-5 text-white space-y-2 shadow-md">
+          <p className="text-[11px] font-bold uppercase tracking-[0.12em] text-[#FFB39F] tabular-nums">
+            Week {weekNumber} · Day {resolvedProgramDay} · Completed Report
+          </p>
+          <h1 className="font-display text-2xl font-extrabold tracking-tight leading-snug">
+            {liveDay.title}
+          </h1>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-mono tabular-nums text-white/90">
+            <span>{completedAtLabel}</span>
+            {completedLog && (
+              <>
+                <span aria-hidden="true" className="opacity-40">|</span>
+                <span>{formatClock(completedLog.durationSeconds)}</span>
+              </>
+            )}
+            {reportSummary && (
+              <>
+                <span aria-hidden="true" className="opacity-40">|</span>
+                <span>{reportSummary.completedSets}/{reportSummary.totalSets} sets</span>
+              </>
+            )}
+          </div>
+          <p className="text-[11px] text-white/75">
+            {reportSyncState === 'guest'
+              ? 'Saved on this device'
+              : reportSyncState === 'pending'
+                ? 'Saved locally · Pending cloud sync'
+                : reportSyncState === 'error'
+                  ? 'Saved locally · Sync retry needed'
+                  : 'Saved & synced'}
+          </p>
+        </div>
+
+        {/* Prescribed vs Actual Performance */}
+        <section className="rounded-2xl bg-[var(--kc-surface)] border border-[var(--kc-border)] p-4 space-y-2.5">
+          <div className="flex items-center justify-between text-xs">
+            <h2 className="font-bold text-[var(--kc-ink)]">Prescribed vs Actual</h2>
+            {reportSummary ? (
+              <span className="text-[var(--kc-ink-muted)] tabular-nums">
+                {reportSummary.completedExercises.length}/{reportExercises.length} complete
+                {reportSummary.skippedExercises.length > 0
+                  ? ` · ${reportSummary.skippedExercises.length} skipped`
+                  : ''}
+              </span>
+            ) : (
+              <span className="text-[var(--kc-ink-muted)]">Prescribed plan</span>
+            )}
+          </div>
+
+          {!completedLog && (
+            <p className="rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-[var(--kc-border)] px-3 py-2 text-xs text-[var(--kc-ink-muted)]">
+              Marked completed in your programme. Detailed set logs were not recorded for this earlier session.
+            </p>
+          )}
+
+          <div className="divide-y divide-[var(--kc-border)]">
+            {liveDay.exercises.map((pe, idx) => {
+              const catalog = getExerciseById(pe.exerciseId);
+              const loggedEx =
+                reportExercises[idx]?.exerciseId === pe.exerciseId
+                  ? reportExercises[idx]
+                  : reportExercises.find((le) => le.exerciseId === pe.exerciseId);
+              const doneSets = loggedEx ? loggedEx.sets.filter((s) => s.completed) : [];
+              const isSkipped = Boolean(loggedEx?.skipped) && doneSets.length === 0;
+              const isFull =
+                Boolean(loggedEx) &&
+                loggedEx!.sets.length > 0 &&
+                doneSets.length === loggedEx!.sets.length;
+
+              return (
+                <div
+                  key={`${pe.exerciseId}-${idx}`}
+                  className="py-2.5 flex items-start justify-between gap-3 text-xs"
+                >
+                  <div className="min-w-0">
+                    <p className="font-semibold text-[var(--kc-ink)] truncate">
+                      {loggedEx?.name || catalog?.name || pe.exerciseId}
+                    </p>
+                    <p className="text-[11px] text-[var(--kc-ink-muted)] tabular-nums">
+                      Planned: {pe.sets} × {pe.reps}
+                    </p>
+                  </div>
+                  <span
+                    className={`shrink-0 text-right font-semibold tabular-nums ${
+                      !loggedEx
+                        ? 'text-[var(--kc-ink-muted)]'
+                        : isFull
+                          ? 'text-[#087F73] dark:text-[#7EE8DA]'
+                          : isSkipped
+                            ? 'text-amber-600 dark:text-amber-400'
+                            : 'text-[var(--kc-ink-muted)]'
+                    }`}
+                  >
+                    {!loggedEx
+                      ? 'Completed'
+                      : isSkipped
+                        ? 'Skipped'
+                        : doneSets.length > 0
+                          ? doneSets.map((s) => s.actualReps).join(', ')
+                          : `0/${loggedEx.sets.length}`}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+
+        {/* Saved Feedback */}
+        {completedLog?.feedback && (
+          <section className="rounded-2xl bg-[var(--kc-surface)] border border-[var(--kc-border)] p-4 space-y-2.5">
+            <h2 className="text-xs font-bold text-[var(--kc-ink)]">Post-Workout Feedback</h2>
+            <div className="grid grid-cols-3 gap-2 text-center">
+              <div className="rounded-xl bg-[var(--kc-surface-muted)] p-2">
+                <p className="text-[10px] uppercase tracking-wider text-[var(--kc-ink-muted)]">Effort</p>
+                <p className="font-mono text-sm font-bold text-[var(--kc-ink)] tabular-nums">
+                  {completedLog.feedback.difficultyRpe}/10
+                </p>
+              </div>
+              <div className="rounded-xl bg-[var(--kc-surface-muted)] p-2">
+                <p className="text-[10px] uppercase tracking-wider text-[var(--kc-ink-muted)]">Form</p>
+                <p className="text-xs font-bold text-[var(--kc-ink)]">
+                  {techniqueLabel[completedLog.feedback.techniqueQuality] || completedLog.feedback.techniqueQuality}
+                </p>
+              </div>
+              <div className="rounded-xl bg-[var(--kc-surface-muted)] p-2">
+                <p className="text-[10px] uppercase tracking-wider text-[var(--kc-ink-muted)]">Recovery</p>
+                <p className="text-xs font-bold capitalize text-[var(--kc-ink)]">
+                  {completedLog.feedback.recoveryState}
+                </p>
+              </div>
+            </div>
+            {completedLog.feedback.painReported && (
+              <div className="rounded-xl bg-[#FF795B]/10 border border-[#FF795B]/40 px-3 py-2 text-xs text-[#B83B20] dark:text-[#FFB39F]">
+                Discomfort reported
+                {completedLog.feedback.painNotes ? `: ${completedLog.feedback.painNotes}` : '.'}
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* Saved Coach / Adaptation Note */}
+        {completedLog?.adaptation && (
+          <section className="rounded-2xl bg-[var(--kc-surface)] border border-[var(--kc-border)] p-4 space-y-1.5">
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="font-bold text-[#087F73] dark:text-[#7EE8DA]">Saved Coach Note</span>
+              <span className="text-[var(--kc-ink-muted)]">
+                {completedLog.adaptation.source === 'ai' ? 'AI Coach' : 'Local engine'}
+              </span>
+            </div>
+            <h2 className="text-sm font-bold text-[var(--kc-ink)]">{completedLog.adaptation.headline}</h2>
+            <p className="text-xs text-[var(--kc-ink-muted)] leading-relaxed">
+              {completedLog.adaptation.explanation}
+            </p>
+          </section>
+        )}
+
+        {/* Sunday Max Test Result & Next Week Generation */}
+        {isSundayPushupTest && savedRecordedMax !== null && (() => {
+          const deltaVsPrev = savedRecordedMax - previousTestBaseline;
+          const nextWeekNum = weekNumber + 1;
+          const hasNextWeek = livePlan.weeks.some((w) => w.weekNumber === nextWeekNum);
+          const isFinalWeek = weekNumber >= PUSHUP_TOTAL_WEEKS;
+          return (
+            <section
+              data-testid="sunday-test-completed-report-card"
+              className="rounded-2xl bg-gradient-to-br from-[#101B3D] to-[#087F73] text-white p-5 space-y-3 shadow-md"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <p className="text-[11px] font-bold uppercase tracking-[0.12em] text-[#FFB39F]">
+                    Week {weekNumber} Max Test
+                  </p>
+                  <h2 className="font-display text-2xl font-extrabold tabular-nums">
+                    {savedRecordedMax} Strict Push-ups
+                  </h2>
+                </div>
+                <Trophy className="w-7 h-7 text-[#FFB39F] shrink-0" />
+              </div>
+              <div className="grid grid-cols-3 gap-2 text-center">
+                <div className="rounded-xl bg-white/10 p-2">
+                  <p className="text-[10px] uppercase tracking-wider text-white/75">Previous</p>
+                  <p className="font-mono text-lg font-bold tabular-nums">{previousTestBaseline}</p>
+                </div>
+                <div className="rounded-xl bg-white/15 p-2">
+                  <p className="text-[10px] uppercase tracking-wider text-white/75">Change</p>
+                  <p className="font-mono text-lg font-bold tabular-nums text-[#7EE8DA]">
+                    {deltaVsPrev >= 0 ? `+${deltaVsPrev}` : `${deltaVsPrev}`}
+                  </p>
+                </div>
+                <div className="rounded-xl bg-white/10 p-2">
+                  <p className="text-[10px] uppercase tracking-wider text-white/75">Target</p>
+                  <p className="font-mono text-lg font-bold tabular-nums">{originalPushupTarget}</p>
+                </div>
+              </div>
+              {!isFinalWeek && !hasNextWeek && !generatedNextWeekInfo && (
+                <div className="space-y-2">
+                  {genNextWeekError && <p className="text-xs text-[#FFD1C7]">{genNextWeekError}</p>}
+                  <button
+                    type="button"
+                    disabled={genNextWeekBusy}
+                    onClick={() => void handleGenerateNextPushupWeek(savedRecordedMax)}
+                    className="w-full min-h-[46px] rounded-xl bg-white text-[#101B3D] text-sm font-bold inline-flex items-center justify-center gap-2 disabled:opacity-60"
+                  >
+                    {genNextWeekBusy ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <span>Building Week {nextWeekNum}…</span>
+                      </>
+                    ) : (
+                      <>
+                        <Sparkles className="w-4 h-4 text-[#087F73]" />
+                        <span>Generate Week {nextWeekNum} Plan</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              )}
+              {(hasNextWeek || generatedNextWeekInfo) && !isFinalWeek && (
+                <p className="text-xs font-semibold text-[#7EE8DA]">
+                  Week {nextWeekNum} is ready in your programme.
+                </p>
+              )}
+            </section>
+          );
+        })()}
+
+        <button
+          type="button"
+          onClick={onExit}
+          className="w-full min-h-[48px] rounded-xl bg-[#087F73] hover:bg-[#06685E] text-white text-sm font-bold transition-colors"
+        >
+          Back to Programme
+        </button>
+      </div>
+    );
+  }
 
   // Locked guard
   if (!accessCheck.allowed && phase !== 'summary') {
@@ -1513,88 +1960,7 @@ export const PushupWorkoutPlayer: React.FC<PushupWorkoutPlayerProps> = ({
           const isFinalWeek = weekNumber >= PUSHUP_TOTAL_WEEKS;
           const finalSummary = isFinalWeek ? getPushupFinalSummary(livePlan) : null;
 
-          const handleGenerateNextWeek = async () => {
-            if (genNextWeekBusy || isFinalWeek || hasNextWeek) return;
-            setGenNextWeekBusy(true);
-            setGenNextWeekError(null);
-            try {
-              const targetWeekNum = nextWeekNum as 2 | 3 | 4;
-              const prevSummary = summarizePreviousWeekForAI(
-                livePlan,
-                workouts,
-                weekNumber,
-                savedTestMaxReps,
-                previousTestBaseline,
-              );
-              const w1Meta = livePlan.weeks.find((w) => w.weekNumber === 1)?.adaptivePushup;
-              const minutesPerDay = w1Meta?.minutesPerDay || 20;
-              const resolvedStartDate =
-                livePlan.startDate || livePlan.createdAt.slice(0, 10) || new Date().toISOString().slice(0, 10);
-              const buildLocalFallback = () =>
-                buildPushupWeekLocal({
-                  weekNumber: targetWeekNum,
-                  startDate: resolvedStartDate,
-                  initialMaxReps: initialPushupMax,
-                  previousMaxReps: previousTestBaseline,
-                  latestTestMaxReps: savedTestMaxReps,
-                  testSkipped: false,
-                  targetReps: originalPushupTarget,
-                  minutesPerDay,
-                  experience: profile.experience,
-                  equipment: profile.equipment,
-                  age: profile.age,
-                  heightCm: profile.heightCm,
-                  weightKg: profile.weightKg,
-                  gender: profile.gender,
-                  previousWeekAnalysis: prevSummary.analysis,
-                });
-
-              let nextWeek;
-              let genSource: 'ai' | 'local_engine' = 'local_engine';
-              const isOffline = typeof navigator !== 'undefined' && !navigator.onLine;
-              if (!isOffline) {
-                try {
-                  const aiRes = await requestPushupWeekAI({
-                    weekNumber: targetWeekNum,
-                    startDate: resolvedStartDate,
-                    initialMaxReps: initialPushupMax,
-                    previousMaxReps: previousTestBaseline,
-                    latestTestMaxReps: savedTestMaxReps,
-                    testSkipped: false,
-                    targetReps: originalPushupTarget,
-                    minutesPerDay,
-                    profile,
-                    previousWeekSummary: prevSummary,
-                  });
-                  nextWeek = aiRes.week;
-                  genSource = 'ai';
-                } catch {
-                  nextWeek = buildLocalFallback();
-                  genSource = 'local_engine';
-                }
-              } else {
-                nextWeek = buildLocalFallback();
-                genSource = 'local_engine';
-              }
-
-              const mergedWeeks = [...livePlan.weeks.filter((w) => w.weekNumber !== targetWeekNum), nextWeek].sort(
-                (a, b) => a.weekNumber - b.weekNumber,
-              );
-              await updatePlan({
-                ...livePlan,
-                weeks: mergedWeeks,
-                status: 'active',
-                updatedAt: new Date().toISOString(),
-              });
-              setGeneratedNextWeekInfo({ weekNumber: targetWeekNum, source: genSource });
-            } catch (err) {
-              setGenNextWeekError(
-                err instanceof Error ? err.message : 'Could not create the next week right now.',
-              );
-            } finally {
-              setGenNextWeekBusy(false);
-            }
-          };
+          const handleGenerateNextWeek = () => handleGenerateNextPushupWeek(savedTestMaxReps);
 
           return (
             <section
@@ -1917,8 +2283,9 @@ export const PushupWorkoutPlayer: React.FC<PushupWorkoutPlayerProps> = ({
           >
             <Play className="w-5 h-5 fill-current" />
             <span>
-              Start Workout
-              {appSettings.prepTimerSeconds > 0 ? ` · ${appSettings.prepTimerSeconds}s prep` : ''}
+              {draftWasStarted || completedSetsTotal > 0 || elapsedSec > 0
+                ? 'Resume Workout'
+                : `Start Workout${appSettings.prepTimerSeconds > 0 ? ` · ${appSettings.prepTimerSeconds}s prep` : ''}`}
             </span>
           </button>
         </div>
@@ -2399,24 +2766,51 @@ export const PushupWorkoutPlayer: React.FC<PushupWorkoutPlayerProps> = ({
                 Keep Training
               </button>
               {finishGuard === 'partial' && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setFinishGuard(null);
-                    const frozen = computeLiveElapsed();
-                    setAccumulatedSec(frozen);
-                    accumulatedRef.current = frozen;
-                    setElapsedSec(frozen);
-                    setRunStartedAt(null);
-                    runStartedAtRef.current = null;
-                    finishRestNow(false);
-                    setCompletedAsPlanned(false);
-                    setPhase('feedback');
-                  }}
-                  className="min-h-[44px] rounded-xl bg-[var(--kc-surface-muted)] border border-[var(--kc-border-strong)] text-xs font-bold text-[var(--kc-ink)]"
-                >
-                  Save Partial Progress
-                </button>
+                <>
+                  <button
+                    type="button"
+                    data-testid="save-and-exit-resume-btn"
+                    onClick={() => {
+                      const frozen = computeLiveElapsed();
+                      setAccumulatedSec(frozen);
+                      accumulatedRef.current = frozen;
+                      setElapsedSec(frozen);
+                      setRunStartedAt(null);
+                      runStartedAtRef.current = null;
+                      persistDraftNow({
+                        paused: true,
+                        elapsedSeconds: frozen,
+                        runStartedAt: null,
+                        started: true,
+                        phase: 'active',
+                      });
+                      setFinishGuard(null);
+                      stopSpeech();
+                      onExit();
+                    }}
+                    className="min-h-[44px] rounded-xl bg-[#101B3D] dark:bg-[#087F73]/25 border border-[#087F73]/40 text-xs font-bold text-white dark:text-[#7EE8DA]"
+                  >
+                    Save & Exit (Resume Later)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFinishGuard(null);
+                      const frozen = computeLiveElapsed();
+                      setAccumulatedSec(frozen);
+                      accumulatedRef.current = frozen;
+                      setElapsedSec(frozen);
+                      setRunStartedAt(null);
+                      runStartedAtRef.current = null;
+                      finishRestNow(false);
+                      setCompletedAsPlanned(false);
+                      setPhase('feedback');
+                    }}
+                    className="min-h-[44px] rounded-xl bg-[var(--kc-surface-muted)] border border-[var(--kc-border-strong)] text-xs font-bold text-[var(--kc-ink)]"
+                  >
+                    Save Partial Progress
+                  </button>
+                </>
               )}
               <button
                 type="button"

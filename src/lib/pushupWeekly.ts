@@ -5,6 +5,8 @@ import {
 } from '../data/exercises';
 import { addDaysIso } from './programDuration';
 import { summarizeWorkoutExercises } from './workoutMetrics';
+import { isWorkoutLogFullCompletion } from './progressionRules';
+import { deduplicatePushupLogsByDay, normalizePushupDocId } from './pushupSession';
 import type {
   PlanDay,
   PlanWeek,
@@ -209,13 +211,24 @@ export function summarizePreviousWeekForAI(
   const week = plan.weeks.find((w) => w.weekNumber === weekNumber);
   const normalDays = (week?.days || []).filter((d) => !d.isWeeklyTest);
   const plannedWorkouts = normalDays.length || 4;
-  const completedWorkouts = normalDays.filter((d) => Boolean(d.completed)).length;
 
+  const cleanPlanId = normalizePushupDocId(plan.id);
   const weekLogs = workouts.filter(
-    (w) => w.planId === plan.id && w.weekNumber === weekNumber,
+    (w) => normalizePushupDocId(w.planId) === cleanPlanId && Number(w.weekNumber) === Number(weekNumber),
   );
-  const normalDayIds = new Set(normalDays.map((d) => d.id));
-  const normalLogs = weekLogs.filter((w) => normalDayIds.has(w.dayId));
+  const normalDayIds = new Set(normalDays.map((d) => normalizePushupDocId(d.id)));
+  // Deduplicate per dayId so duplicate logs can never double-count reps, sets, skipped exercises, or RPE
+  const normalLogs = deduplicatePushupLogsByDay(
+    weekLogs.filter((w) => normalDayIds.has(normalizePushupDocId(w.dayId))),
+  );
+  const completedLogDayIds = new Set(
+    normalLogs
+      .filter((w) => isWorkoutLogFullCompletion(w))
+      .map((w) => normalizePushupDocId(w.dayId)),
+  );
+  const completedWorkouts = normalDays.filter(
+    (d) => Boolean(d.completed) || completedLogDayIds.has(normalizePushupDocId(d.id)),
+  ).length;
 
   let skippedExercises = 0;
   let prescribedSetsTotal = 0;

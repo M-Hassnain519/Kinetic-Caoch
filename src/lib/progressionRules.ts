@@ -169,8 +169,24 @@ export function computePlanProgression(
   let completedCount = 0;
   let nextRequiredDay: PlanDaySequenceEntry | null = null;
 
+  const isPushupOnly =
+    plan.goalId === 'pushups' && !/full\s*body/i.test(plan.goalTitle || '');
+
+  const hasVerifiedPushupFullLog = (weekNumber: number, dayId: string): boolean => {
+    if (!isPushupOnly || !_workouts || _workouts.length === 0) return false;
+    const normPlanId = normalizeIdForCompare(plan.id);
+    const normDayId = normalizeIdForCompare(dayId);
+    return _workouts.some(
+      (w) =>
+        normalizeIdForCompare(w.planId) === normPlanId &&
+        Number(w.weekNumber) === Number(weekNumber) &&
+        normalizeIdForCompare(w.dayId) === normDayId &&
+        isWorkoutLogFullCompletion(w),
+    );
+  };
+
   for (const entry of orderedDays) {
-    if (entry.day.completed) {
+    if (entry.day.completed || hasVerifiedPushupFullLog(entry.weekNumber, entry.dayId)) {
       completedCount += 1;
     } else if (entry.day.isWeeklyTest && entry.day.testSkipped) {
       // Explicitly continued after missed Sunday test: never counted as completed or fabricated,
@@ -182,31 +198,37 @@ export function computePlanProgression(
   }
 
   for (const entry of orderedDays) {
-    const hasDraft = Boolean(
+    const rawHasDraft = Boolean(
       activeDraft &&
         normalizeIdForCompare(activeDraft.planId) === normalizeIdForCompare(plan.id) &&
         activeDraft.weekNumber === entry.weekNumber &&
         activeDraft.dayId === entry.dayId,
     );
+    const isEntryCompleted =
+      Boolean(entry.day.completed) || hasVerifiedPushupFullLog(entry.weekNumber, entry.dayId);
 
-    if (entry.day.completed) {
+    if (isEntryCompleted) {
+      // Completed Push-up days are immutable — never flip back to 'in_progress' from a stale draft
+      const effectiveHasDraft = isPushupOnly ? false : rawHasDraft;
       const state: PlanDayState = {
         key: entry.key,
         weekNumber: entry.weekNumber,
         dayId: entry.dayId,
         programDay: entry.programDay,
         dateIso: entry.dateIso,
-        status: hasDraft ? 'in_progress' : 'completed',
+        status: effectiveHasDraft ? 'in_progress' : 'completed',
         isUnlocked: true,
         isNextRequired: false,
         isMissed: false,
-        hasDraft,
+        hasDraft: effectiveHasDraft,
         lockReason: null,
       };
       dayStateByKey[entry.key] = state;
       dayStateByDayId[entry.dayId] = state;
       continue;
     }
+
+    const hasDraft = rawHasDraft;
 
     if (entry.day.isWeeklyTest && entry.day.testSkipped) {
       const state: PlanDayState = {

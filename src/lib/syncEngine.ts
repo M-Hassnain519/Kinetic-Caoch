@@ -8,6 +8,7 @@ import type {
   UserProfile,
   WorkoutLog,
 } from '../types/fitness';
+import { isWorkoutLogFullCompletion } from './progressionRules';
 
 export interface DatasetSnapshot {
   profile: UserProfile;
@@ -115,15 +116,61 @@ function unionStrings(primary: string[], secondary: string[], max: number): stri
   return Array.from(set).slice(0, max);
 }
 
+function pushupDayIdentity(w: WorkoutLog): string {
+  return `${sanitizeDocId(w.planId)}|w${Math.max(1, Math.round(w.weekNumber || 1))}|${sanitizeDocId(w.dayId)}`;
+}
+
+function logTimeMs(w: WorkoutLog): number {
+  const raw = w.feedback?.completedAt || w.createdAt || '';
+  const t = Date.parse(raw);
+  return Number.isFinite(t) && t > 0 ? t : Number.MAX_SAFE_INTEGER;
+}
+
 /**
  * Safely deduplicates a local list of records (used for both Guest and signed-in displays).
+ * When `pushupOnlyPlanIds` is supplied, completed Push-up-only days are strictly
+ * deduplicated by (planId, weekNumber, dayId), preserving the EARLIEST original full
+ * completion report across offline retries, duration drift, and sync replays.
+ * All other five goals (and Full Body Workout) retain exact existing behavior.
  */
-export function deduplicateWorkouts(list: WorkoutLog[]): WorkoutLog[] {
+export function deduplicateWorkouts(
+  list: WorkoutLog[],
+  pushupOnlyPlanIds?: Set<string>,
+): WorkoutLog[] {
   const seenIds = new Set<string>();
   const seenFp = new Set<string>();
+  const pushupFullByDay = new Map<string, WorkoutLog>();
   const out: WorkoutLog[] = [];
+
+  // First pass: for Push-up-only full completions, lock in the earliest original record per day
+  if (pushupOnlyPlanIds && pushupOnlyPlanIds.size > 0) {
+    for (const w of list) {
+      const cleanPlanId = sanitizeDocId(w.planId);
+      if (!pushupOnlyPlanIds.has(cleanPlanId)) continue;
+      if (!isWorkoutLogFullCompletion(w)) continue;
+      const key = pushupDayIdentity(w);
+      const prev = pushupFullByDay.get(key);
+      if (!prev || logTimeMs(w) < logTimeMs(prev)) {
+        pushupFullByDay.set(key, { ...w, id: sanitizeDocId(w.id) });
+      }
+    }
+  }
+
   for (const w of sortByCreatedDesc(list)) {
     const id = sanitizeDocId(w.id);
+    const cleanPlanId = sanitizeDocId(w.planId);
+    const isPushupFull =
+      Boolean(pushupOnlyPlanIds?.has(cleanPlanId)) && isWorkoutLogFullCompletion(w);
+
+    if (isPushupFull) {
+      const key = pushupDayIdentity(w);
+      const canonical = pushupFullByDay.get(key);
+      if (canonical && sanitizeDocId(canonical.id) !== id) {
+        // Skip duplicate full completion so original Push-up report is preserved
+        continue;
+      }
+    }
+
     const fp = workoutFingerprint(w);
     if (seenIds.has(id) || seenFp.has(fp)) continue;
     seenIds.add(id);
@@ -508,14 +555,33 @@ export function mergeGuestIntoCloud(
     ...plansToCreate,
   ]);
 
-  // 4. Workouts merge (cloud kept intact; zero duplicate workouts by ID or semantic fingerprint)
+  // 4. Workouts merge (cloud kept intact; zero duplicate workouts by ID, fingerprint, or completed Push-up day)
+  const pushupOnlyPlanIds = new Set<string>();
+  for (const p of [...cloud.plans, ...guest.plans]) {
+    if (p.goalId === 'pushups' && !/full\s*body/i.test(p.goalTitle || '')) {
+      pushupOnlyPlanIds.add(sanitizeDocId(p.id));
+    }
+  }
   const cloudWorkoutIds = new Set(cloud.workouts.map((w) => sanitizeDocId(w.id)));
   const cloudWorkoutFps = new Set(cloud.workouts.map(workoutFingerprint));
+  const cloudCompletedPushupDays = new Set<string>();
+  for (const cw of cloud.workouts) {
+    if (pushupOnlyPlanIds.has(sanitizeDocId(cw.planId)) && isWorkoutLogFullCompletion(cw)) {
+      cloudCompletedPushupDays.add(pushupDayIdentity(cw));
+    }
+  }
   const workoutsToUpload: WorkoutLog[] = [];
-  for (const gw of deduplicateWorkouts(guest.workouts)) {
+  for (const gw of deduplicateWorkouts(guest.workouts, pushupOnlyPlanIds)) {
     const id = sanitizeDocId(gw.id);
     const fp = workoutFingerprint(gw);
-    if (cloudWorkoutIds.has(id) || cloudWorkoutFps.has(fp)) {
+    const isPushupFull =
+      pushupOnlyPlanIds.has(sanitizeDocId(gw.planId)) && isWorkoutLogFullCompletion(gw);
+    const pushupKey = isPushupFull ? pushupDayIdentity(gw) : '';
+    if (
+      cloudWorkoutIds.has(id) ||
+      cloudWorkoutFps.has(fp) ||
+      (isPushupFull && cloudCompletedPushupDays.has(pushupKey))
+    ) {
       stats.skippedDuplicates += 1;
       continue;
     }
@@ -523,9 +589,13 @@ export function mergeGuestIntoCloud(
     workoutsToUpload.push(clean);
     cloudWorkoutIds.add(id);
     cloudWorkoutFps.add(fp);
+    if (isPushupFull) cloudCompletedPushupDays.add(pushupKey);
     stats.migratedWorkouts += 1;
   }
-  const mergedWorkouts = sortByCreatedDesc([...cloud.workouts, ...workoutsToUpload]);
+  const mergedWorkouts = deduplicateWorkouts(
+    sortByCreatedDesc([...cloud.workouts, ...workoutsToUpload]),
+    pushupOnlyPlanIds,
+  );
 
   // 5. Notifications merge (capped at 30)
   const cloudNotifIds = new Set(cloud.notifications.map((n) => sanitizeDocId(n.id)));

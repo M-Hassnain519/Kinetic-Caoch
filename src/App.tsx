@@ -11,6 +11,7 @@ import { ProfileScreen } from './screens/ProfileScreen';
 import { AssessmentModal } from './screens/AssessmentModal';
 import { WorkoutScreen } from './screens/WorkoutScreen';
 import { getProgramDayForSession } from './lib/programDuration';
+import { isDraftForCompletedPushupDay } from './lib/pushupSession';
 import type { AppRoute, GoalId, PlanDay, TrainingPlan } from './types/fitness';
 
 const AppShell: React.FC = () => {
@@ -101,21 +102,28 @@ const AppShell: React.FC = () => {
     day: PlanDay,
     programDay?: number,
   ) => {
-    const check = canStartPlanDay(plan.id, weekNumber, day.id);
+    const livePlan = plans.find((p) => p.id === plan.id) || plan;
+    const liveWeek = livePlan.weeks.find((w) => w.weekNumber === weekNumber);
+    const liveDay = liveWeek?.days.find((d) => d.id === day.id) || day;
+    const check = canStartPlanDay(livePlan.id, weekNumber, liveDay.id);
     if (!check.allowed) {
-      setFocusPlanId(plan.id);
+      setFocusPlanId(livePlan.id);
       setRoute('plans');
       scrollToTop();
       return;
     }
-    setFocusPlanId(plan.id);
-    setActiveSession({ plan, weekNumber, day, programDay });
+    setFocusPlanId(livePlan.id);
+    setActiveSession({ plan: livePlan, weekNumber, day: liveDay, programDay });
     setRoute('workout');
     scrollToTop();
   };
 
   const handleResumeDraft = () => {
     if (!activeDraft) return;
+    if (isDraftForCompletedPushupDay(activeDraft, plans, workouts)) {
+      setActiveDraft(null);
+      return;
+    }
     const plan = plans.find((p) => p.id === activeDraft.planId);
     const week = plan?.weeks.find((w) => w.weekNumber === activeDraft.weekNumber);
     const day = week?.days.find((d) => d.id === activeDraft.dayId);
@@ -184,20 +192,25 @@ const AppShell: React.FC = () => {
 
       {route === 'profile' && <ProfileScreen />}
 
-      {route === 'workout' && activeSession && (
-        <WorkoutScreen
-          plan={activeSession.plan}
-          weekNumber={activeSession.weekNumber}
-          day={activeSession.day}
-          programDay={activeSession.programDay}
-          initialDraft={activeDraft}
-          onExit={() => handleNavigate(focusPlanId ? 'plans' : 'home')}
-          onComplete={() => {
-            setActiveSession(null);
-            handleNavigate('plans');
-          }}
-        />
-      )}
+      {route === 'workout' && activeSession && (() => {
+        const livePlan = plans.find((p) => p.id === activeSession.plan.id) || activeSession.plan;
+        const liveWeek = livePlan.weeks.find((w) => w.weekNumber === activeSession.weekNumber);
+        const liveDay = liveWeek?.days.find((d) => d.id === activeSession.day.id) || activeSession.day;
+        return (
+          <WorkoutScreen
+            plan={livePlan}
+            weekNumber={activeSession.weekNumber}
+            day={liveDay}
+            programDay={activeSession.programDay}
+            initialDraft={activeDraft}
+            onExit={() => handleNavigate(focusPlanId ? 'plans' : 'home')}
+            onComplete={() => {
+              setActiveSession(null);
+              handleNavigate('plans');
+            }}
+          />
+        );
+      })()}
 
       {assessmentTarget && (
         <AssessmentModal

@@ -29,6 +29,7 @@ import {
   isWeeklyAdaptivePushupPlan,
   summarizePreviousWeekForAI,
 } from '../lib/pushupWeekly';
+import { isPushupDayCompleted } from '../lib/pushupSession';
 import { ExerciseVisual } from '../components/ExerciseVisual';
 import { ExerciseDemoPlayer } from '../components/ExerciseDemoPlayer';
 import {
@@ -1558,7 +1559,16 @@ export const PlansScreen: React.FC<PlansScreenProps> = ({
                       </div>
                     </div>
                   ) : (() => {
+                    const isCompletedPushupDay =
+                      isPushupPlan &&
+                      isPushupDayCompleted(
+                        currentPlan,
+                        selectedCell.weekNumber,
+                        selectedCell.session!.id,
+                        workouts,
+                      );
                     const matchesDraft =
+                      !isCompletedPushupDay &&
                       activeDraft &&
                       activeDraft.planId === currentPlan.id &&
                       activeDraft.weekNumber === selectedCell.weekNumber &&
@@ -1567,6 +1577,19 @@ export const PlansScreen: React.FC<PlansScreenProps> = ({
                     const isTestSkipped = Boolean(selectedCell.session!.testSkipped);
                     return (
                       <div className="space-y-2.5">
+                        {isCompletedPushupDay && (
+                          <div
+                            data-testid="pushup-completed-day-banner"
+                            className="rounded-xl bg-emerald-50 dark:bg-emerald-950/35 border border-emerald-200 dark:border-emerald-800/70 px-3.5 py-2.5 flex items-center gap-2 text-xs font-semibold text-[#087F73] dark:text-[#7EE8DA]"
+                          >
+                            <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                            <span>
+                              Completed{selectedCell.session!.isWeeklyTest && typeof selectedCell.session!.recordedTestMaxReps === 'number'
+                                ? ` · ${selectedCell.session!.recordedTestMaxReps} strict reps recorded`
+                                : ' · Saved workout report available'}
+                            </span>
+                          </div>
+                        )}
                         {isSundayTest && isTestSkipped && (
                           <div
                             data-testid="missed-test-continued-notice"
@@ -1577,7 +1600,7 @@ export const PlansScreen: React.FC<PlansScreenProps> = ({
                         )}
                         <button
                           type="button"
-                          data-testid="launch-workout-btn"
+                          data-testid={isCompletedPushupDay ? 'view-completed-report-btn' : 'launch-workout-btn'}
                           onClick={() =>
                             onLaunchWorkout(
                               currentPlan,
@@ -1587,26 +1610,34 @@ export const PlansScreen: React.FC<PlansScreenProps> = ({
                             )
                           }
                           className={`w-full min-h-[46px] rounded-xl inline-flex items-center justify-center gap-2 text-sm font-semibold transition-colors ${
-                            selectedCell.session!.completed && !matchesDraft
-                              ? 'border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
-                              : 'bg-[var(--kc-accent)] hover:bg-[var(--kc-accent-hover)] text-[var(--kc-accent-on)]'
+                            isCompletedPushupDay
+                              ? 'bg-[#087F73]/10 dark:bg-[#087F73]/20 border border-[#087F73]/30 text-[#087F73] dark:text-[#7EE8DA] hover:bg-[#087F73]/15'
+                              : selectedCell.session!.completed && !matchesDraft
+                                ? 'border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+                                : 'bg-[var(--kc-accent)] hover:bg-[var(--kc-accent-hover)] text-[var(--kc-accent-on)]'
                           }`}
                         >
-                          <Play className="w-4 h-4 fill-current" aria-hidden="true" />
+                          {isCompletedPushupDay ? (
+                            <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
+                          ) : (
+                            <Play className="w-4 h-4 fill-current" aria-hidden="true" />
+                          )}
                           <span>
-                            {matchesDraft
-                              ? 'Resume Workout'
-                              : isSundayTest && !selectedCell.session!.completed
-                                ? isTestSkipped || isSelectedMissed
-                                  ? 'Take Test Today'
-                                  : 'Start Sunday Max Test'
-                                : isSelectedMissed
-                                  ? 'Start Missed Session'
-                                  : selectedCell.session!.completed
-                                    ? isSundayTest
-                                      ? 'Retake Test'
-                                      : 'Repeat Workout'
-                                    : 'Play Workout'}
+                            {isCompletedPushupDay
+                              ? 'View Completed Report'
+                              : matchesDraft
+                                ? 'Resume Workout'
+                                : isSundayTest && !selectedCell.session!.completed
+                                  ? isTestSkipped || isSelectedMissed
+                                    ? 'Take Test Today'
+                                    : 'Start Sunday Max Test'
+                                  : isSelectedMissed
+                                    ? 'Start Missed Session'
+                                    : selectedCell.session!.completed
+                                      ? isSundayTest
+                                        ? 'Retake Test'
+                                        : 'Repeat Workout'
+                                      : 'Play Workout'}
                           </span>
                         </button>
                         {isSundayTest && !selectedCell.session!.completed && !isTestSkipped && (
