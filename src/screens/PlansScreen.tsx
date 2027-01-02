@@ -506,35 +506,63 @@ export const PlansScreen: React.FC<PlansScreenProps> = ({
         </button>
       </div>
 
-      {/* Plan selector (wraps cleanly on mobile) */}
-      {plans.length > 1 && (
-        <div className="flex flex-wrap items-center gap-1.5">
-          {plans.map((p) => {
-            const active = currentPlan?.id === p.id;
-            return (
-              <button
-                key={p.id}
-                type="button"
-                onClick={() => {
-                  setSelectedPlanId(p.id);
-                  setSelectedMonth(1);
-                  setSelectedWeekNum(1);
-                  setSelectedCellKey(null);
-                }}
-                className={`min-h-[36px] px-3 rounded-lg text-xs font-medium whitespace-nowrap border transition-colors ${
-                  active
-                    ? 'bg-slate-900 dark:bg-slate-100 border-slate-900 dark:border-slate-100 text-white dark:text-slate-900'
-                    : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300'
-                }`}
-              >
-                {isKnockKneesPlan(p)
-                  ? `${getVisibleGoalTitle(p)} · Weekly`
-                  : `${getVisibleGoalTitle(p)} · ${p.durationMonths}M`}
-              </button>
-            );
-          })}
-        </div>
-      )}
+      {/* Plan selector (wraps cleanly on mobile; visually deduplicates identical programme chips without deleting data) */}
+      {(() => {
+        const chipMap = new Map<string, { plan: TrainingPlan; label: string }>();
+        for (const p of plans) {
+          const isKk = isKnockKneesPlan(p);
+          const label = isKk
+            ? `${getVisibleGoalTitle(p)} · Weekly`
+            : `${getVisibleGoalTitle(p)} · ${p.durationMonths}M`;
+          const key = label.trim().toLowerCase();
+          const existing = chipMap.get(key);
+          if (!existing) {
+            chipMap.set(key, { plan: p, label });
+            continue;
+          }
+          // Prefer currently viewed plan, then active plan, then more recently updated/created plan
+          const isBetter =
+            p.id === currentPlan?.id ||
+            (existing.plan.id !== currentPlan?.id &&
+              p.status === 'active' &&
+              existing.plan.status !== 'active') ||
+            (existing.plan.id !== currentPlan?.id &&
+              p.status === existing.plan.status &&
+              (Date.parse(p.updatedAt || p.createdAt || '') || 0) >
+                (Date.parse(existing.plan.updatedAt || existing.plan.createdAt || '') || 0));
+          if (isBetter) {
+            chipMap.set(key, { plan: p, label });
+          }
+        }
+        const visibleChips = Array.from(chipMap.values());
+        if (visibleChips.length <= 1) return null;
+        return (
+          <div className="flex flex-wrap items-center gap-1.5">
+            {visibleChips.map(({ plan: p, label }) => {
+              const active = currentPlan?.id === p.id;
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => {
+                    setSelectedPlanId(p.id);
+                    setSelectedMonth(1);
+                    setSelectedWeekNum(1);
+                    setSelectedCellKey(null);
+                  }}
+                  className={`min-h-[36px] px-3 rounded-lg text-xs font-medium whitespace-nowrap border transition-colors ${
+                    active
+                      ? 'bg-slate-900 dark:bg-slate-100 border-slate-900 dark:border-slate-100 text-white dark:text-slate-900'
+                      : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300'
+                  }`}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+        );
+      })()}
 
       {currentPlan && (() => {
         const isPushupPlan =

@@ -59,6 +59,8 @@ export interface ExerciseDemoPlayerProps {
   fallbackText?: string;
   /** Hide the top-right 3D badge when clean presentation is desired (e.g. Knock Knees) */
   hideBadge?: boolean;
+  /** Place instruction cue and camera/playback controls in non-overlapping rows outside the canvas */
+  separateControls?: boolean;
 }
 
 function useDocumentTheme(): 'light' | 'dark' {
@@ -91,6 +93,7 @@ export const ExerciseDemoPlayer: React.FC<ExerciseDemoPlayerProps> = ({
   aspectClass = 'aspect-[4/3] sm:aspect-[16/10]',
   fallbackText,
   hideBadge = false,
+  separateControls = false,
 }) => {
   const spec = getExercise3DSpec(exerciseId);
   const theme = useDocumentTheme();
@@ -150,6 +153,89 @@ export const ExerciseDemoPlayer: React.FC<ExerciseDemoPlayerProps> = ({
   const handleCycleSpeed = () => {
     setSpeedIdx((prev) => (prev + 1) % SPEED_OPTIONS.length);
   };
+
+  if (minimal && separateControls) {
+    return (
+      <div className="w-full space-y-2">
+        <div
+          className={`relative w-full overflow-hidden rounded-2xl border border-slate-200/70 bg-[#eef2f1] dark:border-slate-800 dark:bg-[#0f161a] ${aspectClass}`}
+        >
+          <CanvasErrorBoundary fallback={fallback2D}>
+            <Suspense
+              fallback={
+                <div className="flex h-full w-full flex-col items-center justify-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                  <div className="h-5 w-5 rounded-full border-2 border-[#087F73]/30 border-t-[#087F73] animate-spin" />
+                  <span>{hideBadge ? 'Preparing demo…' : 'Preparing 3D demo…'}</span>
+                </div>
+              }
+            >
+              <Exercise3DCanvas
+                exerciseId={exerciseId}
+                paused={effectivePaused}
+                speed={speed}
+                cameraPreset={cameraPreset}
+                replayToken={replayToken}
+                theme={theme}
+                onPhaseChange={setPhaseLabel}
+                onWebGLError={() => setWebglFailed(true)}
+              />
+            </Suspense>
+          </CanvasErrorBoundary>
+        </div>
+
+        {/* Dedicated non-overlapping cue + controls bar outside the canvas */}
+        <div className="space-y-1.5 rounded-xl border border-slate-200/80 bg-white px-2.5 py-2 dark:border-slate-800 dark:bg-slate-900">
+          <p className="text-[11.5px] font-semibold leading-snug text-[#101B3D] dark:text-slate-100">
+            {effectivePaused ? 'Paused' : phaseLabel}
+          </p>
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
+            <div
+              className="flex flex-wrap items-center gap-1"
+              role="group"
+              aria-label="Camera angles"
+            >
+              {spec.availableCameras.slice(0, 3).map((cam) => {
+                const active = cameraPreset === cam;
+                return (
+                  <button
+                    key={cam}
+                    type="button"
+                    onClick={() => setCameraPreset(cam)}
+                    className={`min-h-[30px] rounded-lg px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                      active
+                        ? 'bg-[#087F73] text-white shadow-sm'
+                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200'
+                    }`}
+                  >
+                    {CAMERA_PRESET_LABELS[cam]}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => setReplayToken((n) => n + 1)}
+                className="inline-flex h-[30px] w-[30px] items-center justify-center rounded-lg bg-slate-100 text-[#101B3D] hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-100"
+                aria-label="Replay demonstration"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={handleCycleSpeed}
+                className="inline-flex h-[30px] items-center rounded-lg bg-slate-100 px-2 text-[11px] font-bold tabular-nums text-[#101B3D] hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-100"
+                aria-label={`Playback speed ${speed}x`}
+              >
+                {speed}×
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   if (minimal) {
     return (

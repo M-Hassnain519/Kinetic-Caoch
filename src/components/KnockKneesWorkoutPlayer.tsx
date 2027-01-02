@@ -870,7 +870,7 @@ export const KnockKneesWorkoutPlayer: React.FC<KnockKneesWorkoutPlayerProps> = (
 
       {/* Main Content */}
       <main className="mx-auto flex w-full max-w-lg flex-1 flex-col gap-3 px-4 pt-3 pb-32">
-        {/* Form Demonstration (minimal, zero "3D" badge) */}
+        {/* Form Demonstration (minimal, zero "3D" badge, non-overlapping controls) */}
         <ExerciseDemoPlayer
           exerciseId={activeEx.exerciseId}
           alt={activeEx.name}
@@ -878,7 +878,8 @@ export const KnockKneesWorkoutPlayer: React.FC<KnockKneesWorkoutPlayerProps> = (
           paused={isPaused}
           minimal
           hideBadge
-          aspectClass="h-[37dvh] min-h-[210px] max-h-[330px]"
+          separateControls
+          aspectClass="h-[34dvh] min-h-[205px] max-h-[320px]"
         />
 
         {/* Rest Overlay Card (replaces action panel cleanly during rest) */}

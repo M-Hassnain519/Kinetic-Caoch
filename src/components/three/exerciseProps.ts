@@ -7,9 +7,17 @@ import { disposeObjectTree } from './humanRig';
  * Zero external files/downloads — 100% offline PWA compatible.
  */
 
+export interface MiniBandPose {
+  x: number;
+  y: number;
+  z: number;
+  spanX: number;
+  tiltX: number;
+}
+
 export interface ExerciseProps {
   group: THREE.Group;
-  setPreset: (keys: PropPresetKey[], bandStretch?: number) => void;
+  setPreset: (keys: PropPresetKey[], bandStretch?: number, miniBandPose?: MiniBandPose) => void;
   dispose: () => void;
   /** Exact anchor coordinates for animation coupling */
   anchors: {
@@ -351,17 +359,17 @@ export function createExerciseProps(maxAnisotropy: number): ExerciseProps {
   alignGuideGroup.add(line, dotTop, floorMark);
   group.add(alignGuideGroup);
 
-  // ── 13. Flat Towel on Mat (towel scrunches) ──────────────────
+  // ── 13. Flat Towel on Mat (towel scrunches — centered squarely beneath bare feet) ─
   const towelFlatGroup = new THREE.Group();
   const towelBase = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.006, 0.44), towelMat);
-  towelBase.position.set(0, 0.004, 0.18);
+  towelBase.position.set(0, 0.003, 0.12);
   towelBase.receiveShadow = true;
   const towelFold1 = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.009, 0.045), towelMat);
-  towelFold1.position.set(0, 0.006, 0.25);
+  towelFold1.position.set(0, 0.005, 0.21);
   const towelFold2 = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.009, 0.042), towelMat);
-  towelFold2.position.set(0, 0.006, 0.31);
-  const towelEdge = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.007, 0.018), guideMat);
-  towelEdge.position.set(0, 0.005, 0.39);
+  towelFold2.position.set(0, 0.005, 0.27);
+  const towelEdge = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.007, 0.02), guideMat);
+  towelEdge.position.set(0, 0.004, 0.33);
   towelFlatGroup.add(towelBase, towelFold1, towelFold2, towelEdge);
   group.add(towelFlatGroup);
 
@@ -424,7 +432,7 @@ export function createExerciseProps(maxAnisotropy: number): ExerciseProps {
     stepBoxGroup,
   ];
 
-  const setPreset = (keys: PropPresetKey[], bandStretch = 0.5) => {
+  const setPreset = (keys: PropPresetKey[], bandStretch = 0.5, miniBandPose?: MiniBandPose) => {
     for (const sub of allSubgroups) sub.visible = false;
     for (const key of keys) {
       if (key === 'none') continue;
@@ -459,29 +467,37 @@ export function createExerciseProps(maxAnisotropy: number): ExerciseProps {
       towelStrap.position.z = anchors.towelAnchorPos.z - THREE.MathUtils.lerp(0.24, 0.36, bandStretch);
     }
 
-    // Flat towel gentle bunching ripple for towel scrunches
+    // Flat towel gentle bunching ripple for towel scrunches (folds sit directly beneath toes)
     if (towelFlatGroup.visible) {
-      towelFold1.scale.set(1, THREE.MathUtils.lerp(0.8, 2.35, bandStretch), 1);
+      towelFold1.scale.set(1, THREE.MathUtils.lerp(0.8, 2.25, bandStretch), 1);
       towelFold1.position.y = 0.005 + bandStretch * 0.008;
-      towelFold1.position.z = THREE.MathUtils.lerp(0.27, 0.21, bandStretch);
-      towelFold2.scale.set(1, THREE.MathUtils.lerp(0.75, 2.05, bandStretch), 1);
+      towelFold1.position.z = THREE.MathUtils.lerp(0.22, 0.16, bandStretch);
+      towelFold2.scale.set(1, THREE.MathUtils.lerp(0.75, 1.95, bandStretch), 1);
       towelFold2.position.y = 0.005 + bandStretch * 0.006;
-      towelFold2.position.z = THREE.MathUtils.lerp(0.34, 0.27, bandStretch);
-      towelEdge.position.z = THREE.MathUtils.lerp(0.39, 0.31, bandStretch);
+      towelFold2.position.z = THREE.MathUtils.lerp(0.28, 0.21, bandStretch);
+      towelEdge.position.z = THREE.MathUtils.lerp(0.33, 0.26, bandStretch);
     }
 
-    // Mini resistance band loop follows squat depth & gentle outward tension
+    // Mini resistance band loop wraps snugly around actual thighs above the knees
     if (miniBandGroup.visible) {
-      miniBandLoop.position.set(
-        0,
-        THREE.MathUtils.lerp(0.57, 0.50, bandStretch),
-        THREE.MathUtils.lerp(-0.18, 0.02, bandStretch),
-      );
-      miniBandLoop.scale.set(
-        THREE.MathUtils.lerp(1.26, 1.48, bandStretch),
-        THREE.MathUtils.lerp(0.62, 0.82, bandStretch),
-        1.0,
-      );
+      if (miniBandPose) {
+        miniBandLoop.position.set(miniBandPose.x, miniBandPose.y, miniBandPose.z);
+        miniBandLoop.rotation.set(Math.PI / 2 + miniBandPose.tiltX, 0, 0);
+        const halfSpan = Math.max(0.14, miniBandPose.spanX * 0.5 + 0.055);
+        miniBandLoop.scale.set(halfSpan / 0.145, 0.56, 1.0);
+      } else {
+        miniBandLoop.position.set(
+          0,
+          THREE.MathUtils.lerp(0.57, 0.50, bandStretch),
+          THREE.MathUtils.lerp(-0.18, 0.02, bandStretch),
+        );
+        miniBandLoop.rotation.set(Math.PI / 2, 0, 0);
+        miniBandLoop.scale.set(
+          THREE.MathUtils.lerp(1.26, 1.48, bandStretch),
+          THREE.MathUtils.lerp(0.62, 0.82, bandStretch),
+          1.0,
+        );
+      }
     }
   };
 

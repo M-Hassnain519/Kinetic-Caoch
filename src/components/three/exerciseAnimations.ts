@@ -42,6 +42,107 @@ const breathWave = (p: number) => Math.sin(p * Math.PI * 2);
 const _tmpBox = new THREE.Box3();
 const HANGING_PROP_SET = new Set(['pullup_bar', 'pullup_band', 'pullup_step']);
 
+// Reusable module-scope math vectors for exact Knock Knees 2-bone leg IK (zero per-frame GC)
+const _kkHipW = new THREE.Vector3();
+const _kkKneeW = new THREE.Vector3();
+const _kkTargetW = new THREE.Vector3();
+const _kkDirW = new THREE.Vector3();
+const _kkPoleW = new THREE.Vector3();
+const _kkU = new THREE.Vector3();
+const _kkV = new THREE.Vector3();
+const _kkX = new THREE.Vector3();
+const _kkY = new THREE.Vector3();
+const _kkZ = new THREE.Vector3();
+const _kkMat = new THREE.Matrix4();
+const _kkQParent = new THREE.Quaternion();
+const _kkQTarget = new THREE.Quaternion();
+const _kkQInv = new THREE.Quaternion();
+const _kkThighL = new THREE.Vector3();
+const _kkThighR = new THREE.Vector3();
+
+/**
+ * Exact analytical 2-bone world-space leg IK.
+ * Places `leg.foot.ankle` at `ankleWorld`, bends the knee strictly toward `kneePoleDirWorld`,
+ * and optionally keeps the foot sole level horizontally in world space (`levelFootWorld`).
+ * Guarantees zero foot sliding, zero separating heels, and exact ground/box contact.
+ */
+function poseLegWorldIK(
+  rig: HumanRig,
+  leg: HumanRig['leftLeg'],
+  ankleWorld: THREE.Vector3,
+  kneePoleDirWorld: THREE.Vector3,
+  levelFootWorld = true,
+): void {
+  const L1 = rig.dims.thighLen;
+  const L2 = rig.dims.shinLen;
+
+  rig.root.updateMatrixWorld(true);
+  leg.hip.getWorldPosition(_kkHipW);
+  _kkTargetW.copy(ankleWorld).sub(_kkHipW);
+  const rawDist = _kkTargetW.length();
+  const minDist = Math.abs(L1 - L2) + 0.025;
+  const maxDist = L1 + L2 - 0.004;
+  const d = THREE.MathUtils.clamp(rawDist, minDist, maxDist);
+
+  _kkU.copy(_kkTargetW).normalize();
+  // Project knee pole direction perpendicular to hip->ankle axis
+  _kkPoleW.copy(kneePoleDirWorld).normalize();
+  const dot = _kkPoleW.dot(_kkU);
+  _kkV.copy(_kkPoleW).addScaledVector(_kkU, -dot);
+  if (_kkV.lengthSq() < 1e-6) {
+    _kkV.set(0, 0, 1);
+  } else {
+    _kkV.normalize();
+  }
+
+  // Law of cosines for exact knee position in world space
+  const cosA = THREE.MathUtils.clamp((L1 * L1 + d * d - L2 * L2) / (2 * L1 * d), -1, 1);
+  const sinA = Math.sqrt(Math.max(0, 1 - cosA * cosA));
+  _kkKneeW.copy(_kkHipW).addScaledVector(_kkU, L1 * cosA).addScaledVector(_kkV, L1 * sinA);
+
+  // Build hip world basis: -Y points hip->knee, +Z points toward knee bend plane (+_kkV)
+  _kkY.copy(_kkHipW).sub(_kkKneeW).normalize();
+  _kkZ.copy(_kkV).addScaledVector(_kkY, -_kkV.dot(_kkY));
+  if (_kkZ.lengthSq() < 1e-6) {
+    _kkZ.set(0, 0, 1);
+  } else {
+    _kkZ.normalize();
+  }
+  _kkX.crossVectors(_kkY, _kkZ).normalize();
+  _kkZ.crossVectors(_kkX, _kkY).normalize();
+  _kkMat.makeBasis(_kkX, _kkY, _kkZ);
+  _kkQTarget.setFromRotationMatrix(_kkMat);
+
+  leg.hip.parent!.getWorldQuaternion(_kkQParent);
+  _kkQInv.copy(_kkQParent).invert();
+  leg.hip.quaternion.copy(_kkQInv.multiply(_kkQTarget));
+  leg.hip.updateMatrixWorld(true);
+
+  // Exact knee hinge flexion angle (+X bends shin backward toward -Z)
+  const cosB = THREE.MathUtils.clamp((L1 * L1 + L2 * L2 - d * d) / (2 * L1 * L2), -1, 1);
+  const kneeBend = Math.PI - Math.acos(cosB);
+  leg.knee.rotation.set(kneeBend, 0, 0);
+  leg.knee.updateMatrixWorld(true);
+
+  if (levelFootWorld) {
+    // Orient ankle so foot sole rests level on horizontal floor (local +Y = world +Y, toes toward +Z)
+    leg.knee.getWorldQuaternion(_kkQParent);
+    _kkQInv.copy(_kkQParent).invert();
+    _kkDirW.set(0, 0, 1).applyQuaternion(_kkQParent);
+    _kkDirW.y = 0;
+    if (_kkDirW.lengthSq() < 1e-5) _kkDirW.set(0, 0, 1);
+    _kkDirW.normalize();
+    _kkY.set(0, 1, 0);
+    _kkX.crossVectors(_kkY, _kkDirW).normalize();
+    _kkZ.crossVectors(_kkX, _kkY).normalize();
+    _kkMat.makeBasis(_kkX, _kkY, _kkZ);
+    _kkQTarget.setFromRotationMatrix(_kkMat);
+    leg.foot.ankle.quaternion.copy(_kkQInv.multiply(_kkQTarget));
+  } else {
+    leg.foot.ankle.rotation.set(0, 0, 0);
+  }
+}
+
 /**
  * Zero-allocation exact vertex ground clamp.
  * Computes the lowest visible world-space vertex Y across the rig and shifts
@@ -1081,15 +1182,57 @@ export function applyExercisePose(
       phaseLabel = wave > 0.5 ? 'Straight vertical drop' : 'Drive tall through front leg';
       break;
     }
-    case 'glute-bridge':
+    case 'glute-bridge': {
+      // Anatomically exact supine glute bridge centered on mat with fixed planted feet
+      const holdWave =
+        p < 0.24 ? smooth(p / 0.24) : p < 0.66 ? 1 : 1 - smooth((p - 0.66) / 0.34);
+      const lift = holdWave;
+      const shoulderY = 0.095;
+      const hipBaseY = 0.115;
+      const hipY = hipBaseY + lift * 0.205;
+      // Pelvis centered near z = -0.02 so shoulders stay at z ≈ -0.46 and feet at z ≈ +0.46 (centered on mat!)
+      root.rotation.set(0, 0, 0);
+      root.position.set(0, 0, 0);
+      pelvis.position.set(0, hipY, -0.02);
+      // Torso reclines smoothly from pelvis back toward grounded shoulders (head at -Z, face up +Y)
+      const torsoPitch = Math.atan2(0.46, Math.max(0.01, hipY - shoulderY));
+      pelvis.rotation.set(-torsoPitch, 0, 0);
+      // Counter-tilt neck slightly so head rests calmly facing ceiling
+      neck.rotation.set(0.18 + lift * 0.08, 0, 0);
+      // Arms rest straight along mat on each side for stable support
+      for (const [arm, sign] of [
+        [leftArm, 1],
+        [rightArm, -1],
+      ] as const) {
+        arm.shoulder.rotation.set(torsoPitch - Math.PI * 0.5 + 0.04, 0, sign * 0.26);
+        arm.elbow.rotation.set(-0.06, 0, 0);
+      }
+      // Plant both feet flat at fixed hip-width floor spots (zero sliding!)
+      const footY = 0.004 + rig.dims.ankleToFloor;
+      poseLegWorldIK(
+        rig,
+        leftLeg,
+        new THREE.Vector3(0.105, footY, 0.48),
+        new THREE.Vector3(0.03, 0.96, 0.26),
+        true,
+      );
+      poseLegWorldIK(
+        rig,
+        rightLeg,
+        new THREE.Vector3(-0.105, footY, 0.48),
+        new THREE.Vector3(-0.03, 0.96, 0.26),
+        true,
+      );
+      highlightIntensity = holdWave;
+      phaseLabel =
+        p < 0.24 ? 'Lift hips smoothly' : p < 0.66 ? 'Hold 2s glute squeeze' : 'Lower slowly to mat';
+      break;
+    }
     case 'glute-bridge-march':
     case 'single-leg-glute-bridge': {
       const isMarch = exerciseId === 'glute-bridge-march';
       const isSingle = exerciseId === 'single-leg-glute-bridge';
-      // Give standard glute-bridge a clear 2-second top squeeze hold
-      const holdWave =
-        p < 0.24 ? smooth(p / 0.24) : p < 0.66 ? 1 : 1 - smooth((p - 0.66) / 0.34);
-      const lift = isMarch ? 0.94 : exerciseId === 'glute-bridge' ? holdWave : wave;
+      const lift = isMarch ? 0.94 : wave;
       root.rotation.set(-Math.PI / 2, 0, 0);
       root.position.set(0, 0.12, -0.1);
       pelvis.position.set(0, rig.dims.pelvisHeight, -lift * 0.22);
@@ -1113,10 +1256,6 @@ export function applyExercisePose(
         rightLeg.hip.rotation.set(-0.92 + lift * 0.42 - 0.55, 0, -0.08);
         rightLeg.knee.rotation.set(0.18, 0, 0);
         phaseLabel = wave > 0.5 ? 'Drive single-leg bridge' : 'Lower hips with control';
-      } else {
-        phaseLabel =
-          p < 0.24 ? 'Lift hips smoothly' : p < 0.66 ? 'Hold 2s glute squeeze' : 'Lower slowly to mat';
-        highlightIntensity = holdWave;
       }
       leftArm.shoulder.rotation.set(0.08, 0, 0.26);
       rightArm.shoulder.rotation.set(0.08, 0, -0.26);
@@ -1301,25 +1440,40 @@ export function applyExercisePose(
 
     // ── 5. FUNCTIONAL SUPPORT & MOBILITY (8) ────────────────────
     case 'side-lying-clamshell': {
-      // Smooth open -> 2-second top hold -> controlled close
+      // True anatomical clamshell: hips stacked on mat, BOTH HEELS LOCKED TOGETHER, top knee opens cleanly upward
       const holdWave =
         p < 0.24 ? smooth(p / 0.24) : p < 0.66 ? 1 : 1 - smooth((p - 0.66) / 0.34);
       root.rotation.set(0, 0, Math.PI / 2);
-      root.position.set(0.32, 0.16, -0.05);
+      root.position.set(0.08, 0.17, -0.04);
       pelvis.position.set(0, 0, 0);
-      // Right (bottom) leg bent resting flat; Left (top) knee opens smoothly while heels touch
-      rightLeg.hip.rotation.set(-0.85, 0, -0.08);
-      rightLeg.knee.rotation.set(1.48, 0, 0);
-      leftLeg.hip.rotation.set(-0.85, 0, 0.08 + holdWave * 0.64);
-      leftLeg.knee.rotation.set(1.48, 0, 0);
-      // Bottom arm cushions head; top hand stabilizes on mat
-      rightArm.shoulder.rotation.set(0, 0, -2.5);
-      rightArm.elbow.rotation.set(-1.2, 0, 0);
-      leftArm.shoulder.rotation.set(-0.5, 0, 0.2);
-      leftArm.elbow.rotation.set(-1.1, 0, 0);
+      // Bottom arm extends flat overhead along mat to support head (never dips downward!)
+      rightArm.shoulder.rotation.set(0, 0, -Math.PI + 0.02);
+      rightArm.elbow.rotation.set(-0.08, 0, 0);
+      // Top arm rests gently on top hip to cue stacked pelvis
+      leftArm.shoulder.rotation.set(0.08, 0, -0.34);
+      leftArm.elbow.rotation.set(-0.92, 0, -0.32);
+      // Right (bottom) leg bent resting flat on mat
+      const heelZ = 0.02;
+      const heelX = 0.66;
+      poseLegWorldIK(
+        rig,
+        rightLeg,
+        new THREE.Vector3(heelX, 0.085, heelZ),
+        new THREE.Vector3(0.18, 0.02, 0.98),
+        false,
+      );
+      // Left (top) heel stays TOUCHING bottom heel while top knee rotates smoothly open skyward (+Y)!
+      const openAngle = holdWave * 0.96;
+      poseLegWorldIK(
+        rig,
+        leftLeg,
+        new THREE.Vector3(heelX, 0.145, heelZ),
+        new THREE.Vector3(0.08, Math.sin(openAngle) * 0.96 + 0.06, Math.cos(openAngle)),
+        false,
+      );
       highlightIntensity = holdWave;
       phaseLabel =
-        p < 0.24 ? 'Open top knee · hips stacked' : p < 0.66 ? 'Hold 2s at top' : 'Close smoothly with control';
+        p < 0.24 ? 'Open top knee · heels together' : p < 0.66 ? 'Hold 2s at top' : 'Close smoothly with control';
       break;
     }
     case 'spanish-tempo-hinge': {
@@ -1508,65 +1662,92 @@ export function applyExercisePose(
 
     // ── 6. KNOCK KNEES (6 new + shared clamshell & glute-bridge) ─
     case 'butterfly-stretch': {
-      // Seated upright on mat, soles together in front, knees gently relaxing outward/down
+      // Seated upright on mat, SOLES PRESSED TOGETHER in front, knees wide & relaxing gently down
       const ease = 0.5 + 0.5 * Math.sin(p * Math.PI * 2 - Math.PI / 2);
-      pelvis.position.set(0, 0.11, -0.08);
-      lumbar.rotation.set(0.08 + breath * 0.02, 0, 0);
-      thoracic.rotation.set(0.04, 0, 0);
-      neck.rotation.set(-0.04, 0, 0);
-      // Legs externally rotated and abducted with bent knees so feet gather cleanly in front
-      for (const [leg, sign] of [
-        [leftLeg, 1],
-        [rightLeg, -1],
-      ] as const) {
-        leg.hip.rotation.set(-1.42, sign * (0.48 + ease * 0.06), sign * (0.62 + ease * 0.12), 'ZYX');
-        leg.knee.rotation.set(1.86, 0, 0);
-        leg.foot.ankle.rotation.set(0.18, -sign * 0.28, -sign * 0.12);
-      }
+      root.position.set(0, 0, 0);
+      pelvis.position.set(0, 0.148, -0.08);
+      lumbar.rotation.set(0.06 + breath * 0.02, 0, 0);
+      thoracic.rotation.set(0.03, 0, 0);
+      neck.rotation.set(-0.03, 0, 0);
+      const kneeY = THREE.MathUtils.lerp(0.62, 0.34, ease);
+      const footY = 0.094;
+      const footZ = 0.34;
+      poseLegWorldIK(
+        rig,
+        leftLeg,
+        new THREE.Vector3(0.048, footY, footZ),
+        new THREE.Vector3(0.88, kneeY, 0.12),
+        false,
+      );
+      poseLegWorldIK(
+        rig,
+        rightLeg,
+        new THREE.Vector3(-0.048, footY, footZ),
+        new THREE.Vector3(-0.88, kneeY, 0.12),
+        false,
+      );
+      // Tilt soles gently inward toward each other
+      leftLeg.foot.ankle.rotation.set(0.18, -0.35, -0.58);
+      rightLeg.foot.ankle.rotation.set(0.18, 0.35, 0.58);
       // Hands rest calmly on ankles/feet
       for (const [arm, sign] of [
         [leftArm, 1],
         [rightArm, -1],
       ] as const) {
-        arm.shoulder.rotation.set(-0.88, -sign * 0.14, sign * 0.12);
-        arm.elbow.rotation.set(-0.46, 0, 0);
+        arm.shoulder.rotation.set(-0.82, -sign * 0.16, sign * 0.08);
+        arm.elbow.rotation.set(-0.55, 0, 0);
       }
       highlightIntensity = 0.55 + ease * 0.35;
-      phaseLabel = ease > 0.5 ? 'Exhale · let knees gently relax' : 'Tall spine · breathe calmly';
+      phaseLabel = ease > 0.5 ? 'Exhale · let knees gently relax' : 'Tall spine · soles together';
       break;
     }
     case 'calf-ankle-mobility': {
-      // Facing front wall: half-kneeling ankle knee-to-wall glide with heel firmly flat
+      // Half-kneeling facing wall (wallFrontZ = 0.62): front foot FIXED FLAT, knee glides smoothly forward (no wall clipping!)
       const glide = wave;
-      root.position.set(0, 0, 0.02);
-      pelvis.position.set(0, 0.56 - glide * 0.035, glide * 0.15);
-      lumbar.rotation.set(0.05, 0, 0);
-      leftLeg.hip.rotation.set(-1.32 + glide * 0.08, 0, 0.06);
-      leftLeg.knee.rotation.set(1.42 + glide * 0.38, 0, 0);
-      leftLeg.foot.ankle.rotation.set(-0.10 - glide * 0.42, 0, 0);
-      rightLeg.hip.rotation.set(0.26 + glide * 0.22, 0, -0.06);
-      rightLeg.knee.rotation.set(1.36 - glide * 0.08, 0, 0);
-      // Hands lightly placed forward toward wall for balance
+      root.position.set(0, 0, 0);
+      const pelvisZ = THREE.MathUtils.lerp(-0.16, 0.02, glide);
+      const pelvisY = THREE.MathUtils.lerp(0.50, 0.46, glide);
+      pelvis.position.set(0, pelvisY, pelvisZ);
+      lumbar.rotation.set(0.03 + glide * 0.05, 0, 0);
+      // Front (left) foot stays completely planted & level on mat at z = 0.25
+      // Offset Y slightly to counter the rig lift from the grounded back knee radius
+      poseLegWorldIK(
+        rig,
+        leftLeg,
+        new THREE.Vector3(0.095, 0.042 - glide * 0.022, 0.25),
+        new THREE.Vector3(0.0, 0.35, 0.94),
+        true,
+      );
+      // Back (right) knee rests gently behind on mat while back ankle stays tucked up so toes never lift front foot
+      poseLegWorldIK(
+        rig,
+        rightLeg,
+        new THREE.Vector3(-0.095, 0.165, -0.50),
+        new THREE.Vector3(0.0, -0.92, 0.39),
+        false,
+      );
+      // Hands reach calmly forward toward wall with bent elbows (strictly < wallFrontZ = 0.61)
       for (const [arm, sign] of [
         [leftArm, 1],
         [rightArm, -1],
       ] as const) {
-        arm.shoulder.rotation.set(-1.25 - glide * 0.1, 0, sign * 0.12);
-        arm.elbow.rotation.set(-0.48 + glide * 0.22, 0, 0);
+        arm.shoulder.rotation.set(-0.82 - glide * 0.06, 0, sign * 0.08);
+        arm.elbow.rotation.set(THREE.MathUtils.lerp(-0.92, -1.26, glide), 0, 0);
       }
       highlightIntensity = 0.45 + glide * 0.48;
       phaseLabel = glide > 0.5 ? 'Glide knee forward · heel flat' : 'Smooth controlled return';
       break;
     }
     case 'towel-scrunches': {
-      // Foot close-up: heels grounded on flat towel; toes curl gently to draw towel then relax
+      // Bare feet planted squarely on flat towel; toes curl gently to draw towel then relax
+      root.position.set(0, 0, 0);
       pelvis.position.set(0, rig.dims.pelvisHeight, 0);
       const curl = wave;
       for (const leg of [leftLeg, rightLeg]) {
-        leg.foot.bigToePivot.rotation.set(curl * 0.42, 0, 0);
-        leg.foot.lesserToesPivot.rotation.set(curl * 0.48, 0, 0);
+        leg.foot.bigToePivot.rotation.set(curl * 0.38, 0, 0);
+        leg.foot.lesserToesPivot.rotation.set(curl * 0.44, 0, 0);
         leg.foot.archBridge.position.y = -rig.dims.ankleToFloor + 0.028 + curl * 0.018;
-        leg.foot.archBridge.scale.set(1.2, 0.9 + curl * 0.26, 1.0 - curl * 0.06);
+        leg.foot.archBridge.scale.set(1.2, 0.9 + curl * 0.28, 1.0 - curl * 0.06);
         leg.foot.archIndicator.scale.set(1, 0.8 + curl * 0.65, 1);
       }
       bandStretch = curl;
@@ -1575,76 +1756,112 @@ export function applyExercisePose(
       break;
     }
     case 'side-lying-hip-abduction': {
-      // Side-lying with hips stacked vertically; bottom leg bent for stability, top leg STRAIGHT
+      // Side-lying on mat, hips stacked vertically; bottom arm flat overhead, bottom leg bent for stability, TOP LEG STRAIGHT
       const lift =
         p < 0.32 ? smooth(p / 0.32) : p < 0.52 ? 1 : 1 - smooth((p - 0.52) / 0.48);
       root.rotation.set(0, 0, Math.PI / 2);
-      root.position.set(0.32, 0.16, -0.02);
+      root.position.set(0.06, 0.165, -0.04);
       pelvis.position.set(0, 0, 0);
-      // Right (bottom) leg bent softly for stable base
-      rightLeg.hip.rotation.set(-0.58, 0, -0.06);
-      rightLeg.knee.rotation.set(1.08, 0, 0);
-      // Left (top) leg straight, toes neutral forward, clean outer-hip abduction
-      leftLeg.hip.rotation.set(0.06, 0, 0.04 + lift * 0.56);
-      leftLeg.knee.rotation.set(0.02, 0, 0);
-      leftLeg.foot.ankle.rotation.set(0.02, 0, 0);
-      // Bottom arm cushions head, top hand rests lightly in front for balance
-      rightArm.shoulder.rotation.set(0, 0, -2.52);
-      rightArm.elbow.rotation.set(-1.18, 0, 0);
-      leftArm.shoulder.rotation.set(-0.55, 0, 0.18);
-      leftArm.elbow.rotation.set(-1.05, 0, 0);
+      // Bottom arm extends flat overhead along mat to support head (never pushing hips off mat!)
+      rightArm.shoulder.rotation.set(0, 0, -Math.PI + 0.02);
+      rightArm.elbow.rotation.set(-0.08, 0, 0);
+      // Top hand rests gently on top hip to cue stacked pelvis
+      leftArm.shoulder.rotation.set(0.08, 0, -0.34);
+      leftArm.elbow.rotation.set(-0.92, 0, -0.32);
+      // Bottom (right) leg bent comfortably forward on mat
+      poseLegWorldIK(
+        rig,
+        rightLeg,
+        new THREE.Vector3(0.68, 0.088, 0.02),
+        new THREE.Vector3(0.16, 0.02, 0.98),
+        false,
+      );
+      // Top (left) leg completely straight, toes forward, smooth ~32° outer-hip abduction
+      leftLeg.hip.rotation.set(0.04, 0, 0.02 + lift * 0.56);
+      leftLeg.knee.rotation.set(0.0, 0, 0);
+      leftLeg.foot.ankle.rotation.set(0.04, 0, 0);
       highlightIntensity = 0.35 + lift * 0.6;
       phaseLabel =
         p < 0.32 ? 'Lift straight top leg' : p < 0.52 ? 'Pause · hips stacked' : 'Slow controlled lower';
       break;
     }
     case 'wall-banded-squat': {
-      // Back supported near wall_back (z = -0.44), knees track smoothly outward against mini-band
+      // Back rests lightly along wall_back (z = -0.44); feet FIXED ahead on floor; knees track outward over middle toes
       const depth = wave;
-      root.position.set(0, 0, -0.22);
-      const hipY = THREE.MathUtils.lerp(rig.dims.pelvisHeight, 0.66, depth);
-      pelvis.position.set(0, hipY, -depth * 0.06);
-      lumbar.rotation.set(0.04 + depth * 0.1, 0, 0);
-      for (const [leg, sign] of [
-        [leftLeg, 1],
-        [rightLeg, -1],
-      ] as const) {
-        // Gentle outward hip rotation keeps knees tracking over middle toes (zero inward collapse)
-        leg.hip.rotation.set(-depth * 1.12, sign * (0.14 + depth * 0.08), sign * (0.11 + depth * 0.06));
-        leg.knee.rotation.set(depth * 1.18, 0, 0);
-        leg.foot.ankle.rotation.set(-depth * 0.1, 0, 0);
-      }
-      leftArm.shoulder.rotation.set(-0.32 - depth * 0.48, 0, 0.14);
-      rightArm.shoulder.rotation.set(-0.32 - depth * 0.48, 0, -0.14);
-      leftArm.elbow.rotation.set(-0.55, 0, 0);
-      rightArm.elbow.rotation.set(-0.55, 0, 0);
+      root.position.set(0, 0, 0);
+      // Keep hip-to-ankle distance <= 0.84m even at top of wall squat so both feet stay flat on floor!
+      const hipY = THREE.MathUtils.lerp(0.86, 0.58, depth);
+      pelvis.position.set(0, hipY, -0.32);
+      lumbar.rotation.set(0.02, 0, 0);
+      const footY = 0.001 + rig.dims.ankleToFloor;
+      const footZ = -0.02;
+      const footX = 0.165;
+      const kneeOut = 0.15 + depth * 0.17;
+      poseLegWorldIK(
+        rig,
+        leftLeg,
+        new THREE.Vector3(footX, footY, footZ),
+        new THREE.Vector3(kneeOut, 0.2, 0.96),
+        true,
+      );
+      poseLegWorldIK(
+        rig,
+        rightLeg,
+        new THREE.Vector3(-footX, footY, footZ),
+        new THREE.Vector3(-kneeOut, 0.2, 0.96),
+        true,
+      );
+      // Arms gently forward/relaxed for balance
+      leftArm.shoulder.rotation.set(-0.26 - depth * 0.48, 0, 0.14);
+      rightArm.shoulder.rotation.set(-0.26 - depth * 0.48, 0, -0.14);
+      leftArm.elbow.rotation.set(-0.48, 0, 0);
+      rightArm.elbow.rotation.set(-0.48, 0, 0);
+      // Compute exact world midpoint of distal thighs (above knees) for the mini resistance band!
+      rig.root.updateMatrixWorld(true);
+      leftLeg.hip.getWorldPosition(_kkHipW);
+      leftLeg.knee.getWorldPosition(_kkKneeW);
+      _kkThighL.copy(_kkHipW).lerp(_kkKneeW, 0.72);
+      rightLeg.hip.getWorldPosition(_kkHipW);
+      rightLeg.knee.getWorldPosition(_kkKneeW);
+      _kkThighR.copy(_kkHipW).lerp(_kkKneeW, 0.72);
       bandStretch = depth;
       highlightIntensity = 0.4 + depth * 0.55;
       phaseLabel = depth > 0.5 ? 'Press knees out · steady depth' : 'Drive up evenly through heels';
       break;
     }
     case 'lateral-step-downs': {
-      // Left standing leg flat on step_box (y = 0.14m, x = 0.16); opposite heel slowly lowers toward floor
+      // Standing left foot planted FIXED on step_box (top y = 0.14m, x = 0.16); free right heel lowers softly beside box
       const drop = wave;
       const boxH = props.anchors.stepBoxHeight;
-      const standingY = rig.dims.pelvisHeight + boxH;
-      root.position.set(0.06, 0, 0);
-      pelvis.position.set(0, THREE.MathUtils.lerp(standingY, standingY - 0.13, drop), -drop * 0.04);
-      // Level pelvis (zero hip hike or collapse)
-      lumbar.rotation.set(drop * 0.18, 0, 0);
-      // Left (standing) leg bends cleanly with knee tracking straight over middle toes
-      leftLeg.hip.rotation.set(-drop * 0.72, 0.06, 0.02);
-      leftLeg.knee.rotation.set(drop * 0.78, 0, 0);
-      leftLeg.foot.ankle.rotation.set(-drop * 0.08, 0, 0);
-      // Right (free) leg extends softly down and slightly forward to tap heel gently
-      rightLeg.hip.rotation.set(-drop * 0.24, 0, -0.06);
-      rightLeg.knee.rotation.set(0.06 + drop * 0.06, 0, 0);
-      rightLeg.foot.ankle.rotation.set(-0.22 * drop, 0, 0);
+      const standingAnkleY = boxH + rig.dims.ankleToFloor + 0.002;
+      const pelvisY = THREE.MathUtils.lerp(rig.dims.pelvisHeight + boxH, rig.dims.pelvisHeight + boxH - 0.135, drop);
+      root.position.set(0, 0, 0);
+      pelvis.position.set(0.05, pelvisY, -drop * 0.08);
+      // Level pelvis (zero hip drop or collapse)
+      lumbar.rotation.set(drop * 0.14, 0, 0);
+      // Left standing foot locked squarely on top of step_box; knee tracks straight over middle toes
+      poseLegWorldIK(
+        rig,
+        leftLeg,
+        new THREE.Vector3(props.anchors.stepBoxX, standingAnkleY, 0.0),
+        new THREE.Vector3(0.08, 0.22, 0.96),
+        true,
+      );
+      // Right free leg lowers smoothly beside the box for a gentle heel tap near y = 0.005
+      const freeAnkleY = THREE.MathUtils.lerp(standingAnkleY - 0.01, rig.dims.ankleToFloor + 0.015, drop);
+      poseLegWorldIK(
+        rig,
+        rightLeg,
+        new THREE.Vector3(-0.11, freeAnkleY, drop * 0.08),
+        new THREE.Vector3(-0.04, 0.1, 0.99),
+        false,
+      );
+      rightLeg.foot.ankle.rotation.set(-0.18 * drop, 0, 0);
       // Arms gently forward/wide for calm balance
-      leftArm.shoulder.rotation.set(-0.35 - drop * 0.25, 0, 0.24);
-      rightArm.shoulder.rotation.set(-0.35 - drop * 0.25, 0, -0.24);
-      leftArm.elbow.rotation.set(-0.45, 0, 0);
-      rightArm.elbow.rotation.set(-0.45, 0, 0);
+      leftArm.shoulder.rotation.set(-0.32 - drop * 0.2, 0, 0.22);
+      rightArm.shoulder.rotation.set(-0.32 - drop * 0.2, 0, -0.22);
+      leftArm.elbow.rotation.set(-0.42, 0, 0);
+      rightArm.elbow.rotation.set(-0.42, 0, 0);
       highlightIntensity = 0.4 + drop * 0.55;
       phaseLabel = drop > 0.5 ? 'Soft heel tap · knee aligned' : 'Drive up · level hips';
       break;
@@ -1660,7 +1877,17 @@ export function applyExercisePose(
 
   if (spec) {
     rig.applyHighlight(spec.highlightGroup, highlightIntensity);
-    props.setPreset(spec.props, bandStretch);
+    const miniBandPose =
+      exerciseId === 'wall-banded-squat'
+        ? {
+            x: (_kkThighL.x + _kkThighR.x) * 0.5,
+            y: (_kkThighL.y + _kkThighR.y) * 0.5,
+            z: (_kkThighL.z + _kkThighR.z) * 0.5,
+            spanX: Math.abs(_kkThighL.x - _kkThighR.x),
+            tiltX: -wave * 0.48,
+          }
+        : undefined;
+    props.setPreset(spec.props, bandStretch, miniBandPose);
     const isHanging = spec.props.some((propKey) => HANGING_PROP_SET.has(propKey));
     if (!isHanging) {
       // Mat top is at y = 0.003 in exerciseProps.ts; add 1mm clearance to prevent z-fighting
