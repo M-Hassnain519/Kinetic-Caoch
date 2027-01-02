@@ -1183,44 +1183,59 @@ export function applyExercisePose(
       break;
     }
     case 'glute-bridge': {
-      // Anatomically exact supine glute bridge centered on mat with fixed planted feet
+      // Anatomically exact supine glute bridge:
+      // - Shoulders, upper back & head stay SUPPORTED on the mat throughout
+      // - Only pelvis/hips lift cleanly around the grounded shoulder pivot
+      // - At top (2s hold): shoulders -> hips -> knees form a straight diagonal line
+      // - Feet stay flat and planted hip-width apart; arms rest straight on mat beside body
       const holdWave =
         p < 0.24 ? smooth(p / 0.24) : p < 0.66 ? 1 : 1 - smooth((p - 0.66) / 0.34);
       const lift = holdWave;
-      const shoulderY = 0.095;
-      const hipBaseY = 0.115;
-      const hipY = hipBaseY + lift * 0.205;
-      // Pelvis centered near z = -0.02 so shoulders stay at z ≈ -0.46 and feet at z ≈ +0.46 (centered on mat!)
+
+      // Exact spine distance from pelvis origin (0,0,0) to shoulder/scapula pivot (0, 0.068+0.365, -0.005)
+      const spineLen = 0.068 + 0.365;
+      const shoulderAnchorY = 0.118; // Keeps upper-back/shoulder blades flush on mat (y ≈ 0.004)
+      const shoulderAnchorZ = -0.44;
+      const hipBaseY = 0.118; // Neutral supine resting pelvis height on mat
+      const hipTopY = 0.312; // Straight diagonal line shoulders -> hips -> knees
+      const hipY = THREE.MathUtils.lerp(hipBaseY, hipTopY, lift);
+      const dy = Math.max(0, hipY - shoulderAnchorY);
+      const elev = Math.asin(THREE.MathUtils.clamp(dy / spineLen, 0, 0.85));
+      const pelvisZ = shoulderAnchorZ + Math.sqrt(Math.max(0.01, spineLen * spineLen - dy * dy));
+
       root.rotation.set(0, 0, 0);
       root.position.set(0, 0, 0);
-      pelvis.position.set(0, hipY, -0.02);
-      // Torso reclines smoothly from pelvis back toward grounded shoulders (head at -Z, face up +Y)
-      const torsoPitch = Math.atan2(0.46, Math.max(0.01, hipY - shoulderY));
-      pelvis.rotation.set(-torsoPitch, 0, 0);
-      // Counter-tilt neck slightly so head rests calmly facing ceiling
-      neck.rotation.set(0.18 + lift * 0.08, 0, 0);
-      // Arms rest straight along mat on each side for stable support
+      pelvis.position.set(0, hipY, pelvisZ);
+      // Local +Y (spine) rotated by -PI/2 points along -Z; subtracting elev pitches shoulders DOWN to stay anchored on mat
+      pelvis.rotation.set(-Math.PI / 2 - elev, 0, 0);
+      // Neutral lumbar spine — zero lower-back arching
+      lumbar.rotation.set(0, 0, 0);
+      thoracic.rotation.set(0, 0, 0);
+      // Counter-tilt neck so skull rests calmly on the mat above y = 0 (zero shoulder/foot lift)
+      neck.rotation.set(elev * 1.15 + 0.16, 0, 0);
+      // Arms rest naturally straight beside the body along +Z on the mat
       for (const [arm, sign] of [
         [leftArm, 1],
         [rightArm, -1],
       ] as const) {
-        arm.shoulder.rotation.set(torsoPitch - Math.PI * 0.5 + 0.04, 0, sign * 0.26);
-        arm.elbow.rotation.set(-0.06, 0, 0);
+        arm.shoulder.rotation.set(elev + 0.14, 0, sign * 0.22);
+        arm.elbow.rotation.set(-0.04, 0, 0);
       }
-      // Plant both feet flat at fixed hip-width floor spots (zero sliding!)
+      // Both feet remain flat and grounded hip-width apart (zero sliding)
       const footY = 0.004 + rig.dims.ankleToFloor;
+      const footZ = 0.39;
       poseLegWorldIK(
         rig,
         leftLeg,
-        new THREE.Vector3(0.105, footY, 0.48),
-        new THREE.Vector3(0.03, 0.96, 0.26),
+        new THREE.Vector3(0.105, footY, footZ),
+        new THREE.Vector3(0.02, 0.98, 0.2),
         true,
       );
       poseLegWorldIK(
         rig,
         rightLeg,
-        new THREE.Vector3(-0.105, footY, 0.48),
-        new THREE.Vector3(-0.03, 0.96, 0.26),
+        new THREE.Vector3(-0.105, footY, footZ),
+        new THREE.Vector3(-0.02, 0.98, 0.2),
         true,
       );
       highlightIntensity = holdWave;
