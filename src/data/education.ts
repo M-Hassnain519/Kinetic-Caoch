@@ -17,8 +17,8 @@ export interface EducationSection {
 export const ALIGNMENT_EDUCATION: Record<string, EducationSection> = {
   knee_alignment: {
     goalId: 'knee_alignment',
-    title: 'Knee Alignment & Functional Support',
-    subtitle: 'Understanding genu valgum and lower-limb muscular control',
+    title: 'Knock Knees',
+    subtitle: 'Understanding outer hips, glutes, core, and foot arches for steady knee control',
     keyDistinction:
       'Structural alignment refers to bone geometry and joint shape; functional control refers to how smoothly your hips, thighs, and feet manage forces while moving.',
     sections: [

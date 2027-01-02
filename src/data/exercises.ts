@@ -25,14 +25,16 @@ export const FUNCTIONAL_SUPPORT_PROGRAM_KEYS: readonly AssessmentProgramKey[] = 
 export type FunctionalSupportGoalId = 'knee_alignment' | 'carrying_angle' | 'flat_feet';
 
 export const FUNCTIONAL_SUPPORT_EXERCISE_IDS: Record<FunctionalSupportGoalId, readonly string[]> = {
-  // Lower-limb strength, hip/knee control, balance, and functional movement
+  // Knock Knees repeatable weekly library: 3 warm-up & mobility + 5 main strengthening exercises
   knee_alignment: [
-    'bodyweight-squat',
-    'glute-bridge',
+    'butterfly-stretch',
+    'calf-ankle-mobility',
+    'towel-scrunches',
     'side-lying-clamshell',
-    'wall-sit',
-    'spanish-tempo-hinge',
-    'split-squat',
+    'side-lying-hip-abduction',
+    'glute-bridge',
+    'wall-banded-squat',
+    'lateral-step-downs',
   ],
   // Upper-limb strength, shoulder and arm function, and mobility
   carrying_angle: [
@@ -56,7 +58,7 @@ export const FUNCTIONAL_SUPPORT_EXERCISE_IDS: Record<FunctionalSupportGoalId, re
 
 export const FUNCTIONAL_SUPPORT_EDUCATIONAL_NOTES: Record<FunctionalSupportGoalId, string> = {
   knee_alignment:
-    'Uses a dedicated Knee Support foundation of lower-limb strength, hip/knee control, and balance exercises. This does not diagnose medical conditions or promise structural bone alignment changes.',
+    'Uses the dedicated Knock Knees weekly routine targeting outer hips, glutes, core, and foot arches. This supports controlled movement and comfort — it does not diagnose medical conditions or promise structural bone changes.',
   carrying_angle:
     'Uses a dedicated Carrying Angle foundation of upper-limb strength, shoulder and arm control, and mobility exercises. Natural elbow carrying angle varies widely and cannot be altered by exercise.',
   flat_feet:
@@ -1813,6 +1815,186 @@ export const EXERCISE_LIBRARY: ExerciseItem[] = [
     ],
     safetyNotes: 'Rest your head on a folded towel or small pillow for neck comfort.',
     defaultRepsLabel: '6–8 slow reps / side',
+  },
+
+  // =========================================================
+  // KNOCK KNEES DEDICATED EXERCISES (6 new + Clamshells & Glute Bridge = 8 total)
+  // =========================================================
+  {
+    id: 'butterfly-stretch',
+    name: 'Butterfly Stretch',
+    goalIds: ['knee_alignment'],
+    primaryMuscles: ['Inner thighs', 'Hips', 'Groin mobility'],
+    difficulty: 'beginner',
+    equipment: 'towel_or_mat',
+    equipmentLabel: 'Floor (mat optional)',
+    category: 'mobility',
+    movementPattern: 'mobility_flow',
+    recommendedRestSeconds: 25,
+    prescriptionMode: 'time',
+    visualKey: 'img_mobility',
+    instructions: [
+      'Sit tall on the floor with your knees bent outward and the soles of your feet touching gently.',
+      'Hold your ankles or shins lightly and relax your shoulders down away from your ears.',
+      'Let your knees soften comfortably toward the floor and breathe calmly for 20–30 seconds.',
+    ],
+    techniqueCues: [
+      'Keep your spine tall instead of rounding your lower back forward.',
+      'Never press your knees down forcefully — relax into a gentle, pain-free stretch.',
+    ],
+    commonMistakes: [
+      'Bouncing knees rapidly up and down.',
+      'Forcing knees lower than feels comfortable in the inner knee or groin.',
+    ],
+    safetyNotes: 'Place rolled towels under your knees for gentle support if hips feel tight.',
+    defaultRepsLabel: '20–30 seconds',
+    isTimeBased: true,
+  },
+  {
+    id: 'calf-ankle-mobility',
+    name: 'Calf & Ankle Mobility',
+    goalIds: ['knee_alignment'],
+    primaryMuscles: ['Ankle joints', 'Calves', 'Foot stabilizers'],
+    difficulty: 'beginner',
+    equipment: 'wall',
+    equipmentLabel: 'Flat floor or wall',
+    category: 'mobility',
+    movementPattern: 'calf_ankle',
+    recommendedRestSeconds: 25,
+    prescriptionMode: 'reps',
+    visualKey: 'img_mobility',
+    instructions: [
+      'Stand facing a wall with one foot forward (or sit comfortably for slow ankle circles).',
+      'Keeping your front heel flat on the floor, gently glide your knee toward the wall over your middle toes.',
+      'Return smoothly and complete 10–15 slow reps per side (or 10–15 slow controlled ankle circles each way).',
+    ],
+    techniqueCues: [
+      'Keep the front heel firmly glued down throughout the entire forward glide.',
+      'Aim your kneecap straight over your second and third toes — do not let it cave inward.',
+    ],
+    commonMistakes: [
+      'Letting the heel lift off the floor to reach further.',
+      'Rushing through circles or letting the arch collapse inward.',
+    ],
+    safetyNotes: 'Use a gentle, pain-free range. Stop if you feel sharp pinching in the front of the ankle or knee.',
+    defaultRepsLabel: '10–15 per side',
+  },
+  {
+    id: 'towel-scrunches',
+    name: 'Towel Scrunches',
+    goalIds: ['knee_alignment'],
+    primaryMuscles: ['Foot arches', 'Intrinsic foot muscles', 'Lower leg stabilizers'],
+    difficulty: 'beginner',
+    equipment: 'towel_or_mat',
+    equipmentLabel: 'Small flat towel & chair/floor',
+    category: 'support',
+    movementPattern: 'foot_intrinsic',
+    recommendedRestSeconds: 25,
+    prescriptionMode: 'time',
+    visualKey: 'svg_flat_feet',
+    instructions: [
+      'Sit comfortably with bare feet flat on a small towel laid smoothly on the floor.',
+      'Keep your heels grounded and gently draw the towel toward you by flexing your toes and engaging the arch.',
+      'Relax your foot completely between pulls and repeat steadily for 30–45 seconds.',
+    ],
+    techniqueCues: [
+      'Keep your ankles calm and knees pointing straight ahead.',
+      'Focus on smooth, steady arch work rather than cramping your toes aggressively.',
+    ],
+    commonMistakes: [
+      'Lifting the heel off the floor while scrunching.',
+      'Letting the knees fall inward toward each other.',
+    ],
+    safetyNotes: 'Rest your foot flat if the arch begins to cramp; shake out gently before continuing.',
+    defaultRepsLabel: '30–45 seconds',
+    isTimeBased: true,
+  },
+  {
+    id: 'side-lying-hip-abduction',
+    name: 'Side-Lying Hip Abduction',
+    goalIds: ['knee_alignment'],
+    primaryMuscles: ['Outer hips', 'Gluteus medius', 'Core'],
+    difficulty: 'beginner',
+    equipment: 'towel_or_mat',
+    equipmentLabel: 'Floor (mat optional)',
+    category: 'support',
+    movementPattern: 'hip_abduction',
+    recommendedRestSeconds: 45,
+    prescriptionMode: 'reps',
+    visualKey: 'svg_clamshell',
+    instructions: [
+      'Lie on your side with your bottom knee bent for balance and your top leg straight in line with your torso.',
+      'Keep your hips stacked vertically and toes pointing straight forward (not tilted toward the ceiling).',
+      'Slowly lift the straight top leg about 30–40 degrees with your outer hip, pause briefly, and lower with control.',
+    ],
+    techniqueCues: [
+      'Lead slightly with your heel so your outer hip does the work instead of your front thigh.',
+      'Keep your waist steady and avoid rolling backward or hiking your hip up.',
+    ],
+    commonMistakes: [
+      'Pointing toes upward to swing the leg higher.',
+      'Dropping the leg down quickly instead of lowering slowly.',
+    ],
+    safetyNotes: 'Rest your head comfortably on your bottom arm or a folded towel. Lower range if your hip pinches.',
+    defaultRepsLabel: '12–15 per side',
+  },
+  {
+    id: 'wall-banded-squat',
+    name: 'Wall Squat / Banded Squat',
+    goalIds: ['knee_alignment'],
+    primaryMuscles: ['Glutes', 'Outer hips', 'Quads', 'Core'],
+    difficulty: 'beginner',
+    equipment: 'wall',
+    equipmentLabel: 'Flat wall (light mini-band optional)',
+    category: 'lower_body',
+    movementPattern: 'squat',
+    recommendedRestSeconds: 50,
+    prescriptionMode: 'reps',
+    visualKey: 'img_squat',
+    instructions: [
+      'Stand with your back against a smooth wall and feet hip-width apart (optional light mini-band just above knees).',
+      'Brace your core lightly, keep your whole feet grounded, and slide down into a comfortable partial squat.',
+      'Keep your knees gently lined over your middle toes without letting them cave inward, then press smoothly back up.',
+    ],
+    techniqueCues: [
+      'Spread even pressure across heel, big toe, and little toe throughout every rep.',
+      'Stay in a comfortable, pain-free depth — shallow controlled reps beat deep wobbly ones.',
+    ],
+    commonMistakes: [
+      'Letting knees drift inward toward each other as you stand up.',
+      'Dropping heels off the floor or pushing hands into thighs.',
+    ],
+    safetyNotes: 'Start with a lighter depth and no band if your knees feel sensitive. Stop for any sharp pain.',
+    defaultRepsLabel: '10–12 reps',
+  },
+  {
+    id: 'lateral-step-downs',
+    name: 'Lateral Step-Downs',
+    goalIds: ['knee_alignment'],
+    primaryMuscles: ['Outer hips', 'Glutes', 'Quads', 'Foot arches'],
+    difficulty: 'beginner',
+    equipment: 'chair_or_bench',
+    equipmentLabel: 'Low sturdy step (wall optional for balance)',
+    category: 'lower_body',
+    movementPattern: 'lunge',
+    recommendedRestSeconds: 50,
+    prescriptionMode: 'reps',
+    visualKey: 'svg_knee_alignment',
+    instructions: [
+      'Stand side-on near the edge of a low sturdy step (10–15 cm) with one foot grounded flat and the other hanging free.',
+      'Keep your pelvis level and slowly bend your standing knee, keeping the kneecap tracked over your middle toes.',
+      'Lightly tap your free heel to the floor, then drive calmly back up through the standing foot without rushing.',
+    ],
+    techniqueCues: [
+      'Use a fingertip touch on a wall so balance never distracts from clean knee tracking.',
+      'Move slowly on the way down (about 2–3 seconds) — avoid plopping onto the lower foot.',
+    ],
+    commonMistakes: [
+      'Standing knee collapsing inward as you lower.',
+      'Dropping the free hip downward or pushing off hard with the bottom foot.',
+    ],
+    safetyNotes: 'Use a lower step (even a thick book or bottom stair) if you feel discomfort or unsteadiness.',
+    defaultRepsLabel: '8–10 per leg',
   },
 ];
 

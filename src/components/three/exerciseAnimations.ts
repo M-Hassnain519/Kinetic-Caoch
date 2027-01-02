@@ -1086,7 +1086,10 @@ export function applyExercisePose(
     case 'single-leg-glute-bridge': {
       const isMarch = exerciseId === 'glute-bridge-march';
       const isSingle = exerciseId === 'single-leg-glute-bridge';
-      const lift = isMarch ? 0.94 : wave;
+      // Give standard glute-bridge a clear 2-second top squeeze hold
+      const holdWave =
+        p < 0.24 ? smooth(p / 0.24) : p < 0.66 ? 1 : 1 - smooth((p - 0.66) / 0.34);
+      const lift = isMarch ? 0.94 : exerciseId === 'glute-bridge' ? holdWave : wave;
       root.rotation.set(-Math.PI / 2, 0, 0);
       root.position.set(0, 0.12, -0.1);
       pelvis.position.set(0, rig.dims.pelvisHeight, -lift * 0.22);
@@ -1111,7 +1114,9 @@ export function applyExercisePose(
         rightLeg.knee.rotation.set(0.18, 0, 0);
         phaseLabel = wave > 0.5 ? 'Drive single-leg bridge' : 'Lower hips with control';
       } else {
-        phaseLabel = wave > 0.5 ? 'Squeeze glutes · straight line' : 'Lower slowly to mat';
+        phaseLabel =
+          p < 0.24 ? 'Lift hips smoothly' : p < 0.66 ? 'Hold 2s glute squeeze' : 'Lower slowly to mat';
+        highlightIntensity = holdWave;
       }
       leftArm.shoulder.rotation.set(0.08, 0, 0.26);
       rightArm.shoulder.rotation.set(0.08, 0, -0.26);
@@ -1296,20 +1301,25 @@ export function applyExercisePose(
 
     // ── 5. FUNCTIONAL SUPPORT & MOBILITY (8) ────────────────────
     case 'side-lying-clamshell': {
+      // Smooth open -> 2-second top hold -> controlled close
+      const holdWave =
+        p < 0.24 ? smooth(p / 0.24) : p < 0.66 ? 1 : 1 - smooth((p - 0.66) / 0.34);
       root.rotation.set(0, 0, Math.PI / 2);
       root.position.set(0.32, 0.16, -0.05);
       pelvis.position.set(0, 0, 0);
       // Right (bottom) leg bent resting flat; Left (top) knee opens smoothly while heels touch
       rightLeg.hip.rotation.set(-0.85, 0, -0.08);
       rightLeg.knee.rotation.set(1.48, 0, 0);
-      leftLeg.hip.rotation.set(-0.85, 0, 0.08 + wave * 0.66);
+      leftLeg.hip.rotation.set(-0.85, 0, 0.08 + holdWave * 0.64);
       leftLeg.knee.rotation.set(1.48, 0, 0);
-      // Bottom arm cushions head
+      // Bottom arm cushions head; top hand stabilizes on mat
       rightArm.shoulder.rotation.set(0, 0, -2.5);
       rightArm.elbow.rotation.set(-1.2, 0, 0);
       leftArm.shoulder.rotation.set(-0.5, 0, 0.2);
       leftArm.elbow.rotation.set(-1.1, 0, 0);
-      phaseLabel = wave > 0.5 ? 'Open top knee · hips stacked' : 'Close smoothly with control';
+      highlightIntensity = holdWave;
+      phaseLabel =
+        p < 0.24 ? 'Open top knee · hips stacked' : p < 0.66 ? 'Hold 2s at top' : 'Close smoothly with control';
       break;
     }
     case 'spanish-tempo-hinge': {
@@ -1493,6 +1503,150 @@ export function applyExercisePose(
       rightArm.scapula.position.set(-shW - sweep * 0.018, 0.365, -0.005 + sweep * 0.016);
       highlightIntensity = 0.4 + 0.6 * (1 - sweep);
       phaseLabel = sweep < 0.45 ? 'Open chest wide · inhale' : 'Cross arms smoothly · exhale';
+      break;
+    }
+
+    // ── 6. KNOCK KNEES (6 new + shared clamshell & glute-bridge) ─
+    case 'butterfly-stretch': {
+      // Seated upright on mat, soles together in front, knees gently relaxing outward/down
+      const ease = 0.5 + 0.5 * Math.sin(p * Math.PI * 2 - Math.PI / 2);
+      pelvis.position.set(0, 0.11, -0.08);
+      lumbar.rotation.set(0.08 + breath * 0.02, 0, 0);
+      thoracic.rotation.set(0.04, 0, 0);
+      neck.rotation.set(-0.04, 0, 0);
+      // Legs externally rotated and abducted with bent knees so feet gather cleanly in front
+      for (const [leg, sign] of [
+        [leftLeg, 1],
+        [rightLeg, -1],
+      ] as const) {
+        leg.hip.rotation.set(-1.42, sign * (0.48 + ease * 0.06), sign * (0.62 + ease * 0.12), 'ZYX');
+        leg.knee.rotation.set(1.86, 0, 0);
+        leg.foot.ankle.rotation.set(0.18, -sign * 0.28, -sign * 0.12);
+      }
+      // Hands rest calmly on ankles/feet
+      for (const [arm, sign] of [
+        [leftArm, 1],
+        [rightArm, -1],
+      ] as const) {
+        arm.shoulder.rotation.set(-0.88, -sign * 0.14, sign * 0.12);
+        arm.elbow.rotation.set(-0.46, 0, 0);
+      }
+      highlightIntensity = 0.55 + ease * 0.35;
+      phaseLabel = ease > 0.5 ? 'Exhale · let knees gently relax' : 'Tall spine · breathe calmly';
+      break;
+    }
+    case 'calf-ankle-mobility': {
+      // Facing front wall: half-kneeling ankle knee-to-wall glide with heel firmly flat
+      const glide = wave;
+      root.position.set(0, 0, 0.02);
+      pelvis.position.set(0, 0.56 - glide * 0.035, glide * 0.15);
+      lumbar.rotation.set(0.05, 0, 0);
+      leftLeg.hip.rotation.set(-1.32 + glide * 0.08, 0, 0.06);
+      leftLeg.knee.rotation.set(1.42 + glide * 0.38, 0, 0);
+      leftLeg.foot.ankle.rotation.set(-0.10 - glide * 0.42, 0, 0);
+      rightLeg.hip.rotation.set(0.26 + glide * 0.22, 0, -0.06);
+      rightLeg.knee.rotation.set(1.36 - glide * 0.08, 0, 0);
+      // Hands lightly placed forward toward wall for balance
+      for (const [arm, sign] of [
+        [leftArm, 1],
+        [rightArm, -1],
+      ] as const) {
+        arm.shoulder.rotation.set(-1.25 - glide * 0.1, 0, sign * 0.12);
+        arm.elbow.rotation.set(-0.48 + glide * 0.22, 0, 0);
+      }
+      highlightIntensity = 0.45 + glide * 0.48;
+      phaseLabel = glide > 0.5 ? 'Glide knee forward · heel flat' : 'Smooth controlled return';
+      break;
+    }
+    case 'towel-scrunches': {
+      // Foot close-up: heels grounded on flat towel; toes curl gently to draw towel then relax
+      pelvis.position.set(0, rig.dims.pelvisHeight, 0);
+      const curl = wave;
+      for (const leg of [leftLeg, rightLeg]) {
+        leg.foot.bigToePivot.rotation.set(curl * 0.42, 0, 0);
+        leg.foot.lesserToesPivot.rotation.set(curl * 0.48, 0, 0);
+        leg.foot.archBridge.position.y = -rig.dims.ankleToFloor + 0.028 + curl * 0.018;
+        leg.foot.archBridge.scale.set(1.2, 0.9 + curl * 0.26, 1.0 - curl * 0.06);
+        leg.foot.archIndicator.scale.set(1, 0.8 + curl * 0.65, 1);
+      }
+      bandStretch = curl;
+      highlightIntensity = 0.35 + curl * 0.6;
+      phaseLabel = curl > 0.5 ? 'Curl toes gently · draw towel' : 'Relax toes flat on towel';
+      break;
+    }
+    case 'side-lying-hip-abduction': {
+      // Side-lying with hips stacked vertically; bottom leg bent for stability, top leg STRAIGHT
+      const lift =
+        p < 0.32 ? smooth(p / 0.32) : p < 0.52 ? 1 : 1 - smooth((p - 0.52) / 0.48);
+      root.rotation.set(0, 0, Math.PI / 2);
+      root.position.set(0.32, 0.16, -0.02);
+      pelvis.position.set(0, 0, 0);
+      // Right (bottom) leg bent softly for stable base
+      rightLeg.hip.rotation.set(-0.58, 0, -0.06);
+      rightLeg.knee.rotation.set(1.08, 0, 0);
+      // Left (top) leg straight, toes neutral forward, clean outer-hip abduction
+      leftLeg.hip.rotation.set(0.06, 0, 0.04 + lift * 0.56);
+      leftLeg.knee.rotation.set(0.02, 0, 0);
+      leftLeg.foot.ankle.rotation.set(0.02, 0, 0);
+      // Bottom arm cushions head, top hand rests lightly in front for balance
+      rightArm.shoulder.rotation.set(0, 0, -2.52);
+      rightArm.elbow.rotation.set(-1.18, 0, 0);
+      leftArm.shoulder.rotation.set(-0.55, 0, 0.18);
+      leftArm.elbow.rotation.set(-1.05, 0, 0);
+      highlightIntensity = 0.35 + lift * 0.6;
+      phaseLabel =
+        p < 0.32 ? 'Lift straight top leg' : p < 0.52 ? 'Pause · hips stacked' : 'Slow controlled lower';
+      break;
+    }
+    case 'wall-banded-squat': {
+      // Back supported near wall_back (z = -0.44), knees track smoothly outward against mini-band
+      const depth = wave;
+      root.position.set(0, 0, -0.22);
+      const hipY = THREE.MathUtils.lerp(rig.dims.pelvisHeight, 0.66, depth);
+      pelvis.position.set(0, hipY, -depth * 0.06);
+      lumbar.rotation.set(0.04 + depth * 0.1, 0, 0);
+      for (const [leg, sign] of [
+        [leftLeg, 1],
+        [rightLeg, -1],
+      ] as const) {
+        // Gentle outward hip rotation keeps knees tracking over middle toes (zero inward collapse)
+        leg.hip.rotation.set(-depth * 1.12, sign * (0.14 + depth * 0.08), sign * (0.11 + depth * 0.06));
+        leg.knee.rotation.set(depth * 1.18, 0, 0);
+        leg.foot.ankle.rotation.set(-depth * 0.1, 0, 0);
+      }
+      leftArm.shoulder.rotation.set(-0.32 - depth * 0.48, 0, 0.14);
+      rightArm.shoulder.rotation.set(-0.32 - depth * 0.48, 0, -0.14);
+      leftArm.elbow.rotation.set(-0.55, 0, 0);
+      rightArm.elbow.rotation.set(-0.55, 0, 0);
+      bandStretch = depth;
+      highlightIntensity = 0.4 + depth * 0.55;
+      phaseLabel = depth > 0.5 ? 'Press knees out · steady depth' : 'Drive up evenly through heels';
+      break;
+    }
+    case 'lateral-step-downs': {
+      // Left standing leg flat on step_box (y = 0.14m, x = 0.16); opposite heel slowly lowers toward floor
+      const drop = wave;
+      const boxH = props.anchors.stepBoxHeight;
+      const standingY = rig.dims.pelvisHeight + boxH;
+      root.position.set(0.06, 0, 0);
+      pelvis.position.set(0, THREE.MathUtils.lerp(standingY, standingY - 0.13, drop), -drop * 0.04);
+      // Level pelvis (zero hip hike or collapse)
+      lumbar.rotation.set(drop * 0.18, 0, 0);
+      // Left (standing) leg bends cleanly with knee tracking straight over middle toes
+      leftLeg.hip.rotation.set(-drop * 0.72, 0.06, 0.02);
+      leftLeg.knee.rotation.set(drop * 0.78, 0, 0);
+      leftLeg.foot.ankle.rotation.set(-drop * 0.08, 0, 0);
+      // Right (free) leg extends softly down and slightly forward to tap heel gently
+      rightLeg.hip.rotation.set(-drop * 0.24, 0, -0.06);
+      rightLeg.knee.rotation.set(0.06 + drop * 0.06, 0, 0);
+      rightLeg.foot.ankle.rotation.set(-0.22 * drop, 0, 0);
+      // Arms gently forward/wide for calm balance
+      leftArm.shoulder.rotation.set(-0.35 - drop * 0.25, 0, 0.24);
+      rightArm.shoulder.rotation.set(-0.35 - drop * 0.25, 0, -0.24);
+      leftArm.elbow.rotation.set(-0.45, 0, 0);
+      rightArm.elbow.rotation.set(-0.45, 0, 0);
+      highlightIntensity = 0.4 + drop * 0.55;
+      phaseLabel = drop > 0.5 ? 'Soft heel tap · knee aligned' : 'Drive up · level hips';
       break;
     }
 

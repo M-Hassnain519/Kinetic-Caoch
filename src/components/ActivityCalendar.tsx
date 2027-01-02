@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   CalendarDays,
   CheckCircle2,
@@ -55,8 +55,46 @@ export const ActivityCalendar: React.FC<ActivityCalendarProps> = ({
   workouts,
   plans,
 }) => {
-  const todayIso = useMemo(() => toLocalIsoDate(new Date()), []);
-  const now = useMemo(() => new Date(), []);
+  const [todayIso, setTodayIso] = useState<string>(() => toLocalIsoDate(new Date()));
+  const now = useMemo(() => {
+    const [y, m, d] = todayIso.split('-').map(Number);
+    return y && m && d ? new Date(y, m - 1, d) : new Date();
+  }, [todayIso]);
+
+  useEffect(() => {
+    const syncToday = () => {
+      const next = toLocalIsoDate(new Date());
+      setTodayIso((prev) => (prev === next ? prev : next));
+    };
+    let timerId: number | undefined;
+    const scheduleNextMidnight = () => {
+      const current = new Date();
+      const nextMidnight = new Date(
+        current.getFullYear(),
+        current.getMonth(),
+        current.getDate() + 1,
+        0,
+        0,
+        1,
+      );
+      const delayMs = Math.max(1000, nextMidnight.getTime() - current.getTime());
+      timerId = window.setTimeout(() => {
+        syncToday();
+        scheduleNextMidnight();
+      }, delayMs);
+    };
+    scheduleNextMidnight();
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') syncToday();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('focus', syncToday);
+    return () => {
+      if (timerId !== undefined) window.clearTimeout(timerId);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('focus', syncToday);
+    };
+  }, []);
 
   const [viewYear, setViewYear] = useState<number>(now.getFullYear());
   const [viewMonth, setViewMonth] = useState<number>(now.getMonth());

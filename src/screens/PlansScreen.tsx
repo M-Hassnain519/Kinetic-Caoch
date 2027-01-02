@@ -42,6 +42,8 @@ import { isPushupDayCompleted } from '../lib/pushupSession';
 import { isPullupDayCompleted } from '../lib/pullupSession';
 import { ExerciseVisual } from '../components/ExerciseVisual';
 import { ExerciseDemoPlayer } from '../components/ExerciseDemoPlayer';
+import { KnockKneesPlanView } from '../components/KnockKneesPlanView';
+import { getVisibleGoalTitle, isKnockKneesPlan } from '../lib/knockKnees';
 import {
   addDaysIso,
   diffIsoDays,
@@ -77,24 +79,63 @@ const WEEKDAY_FALLBACK: Record<number, number[]> = {
   5: [1, 2, 3, 5, 6],
 };
 
+function toLocalIsoDate(dt: Date): string {
+  const y = dt.getFullYear();
+  const m = String(dt.getMonth() + 1).padStart(2, '0');
+  const d = String(dt.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function parseLocalIsoDate(iso?: string): Date | null {
+  if (!iso) return null;
+  const trimmed = iso.trim();
+  const dateOnlyMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+  if (dateOnlyMatch) {
+    const y = Number(dateOnlyMatch[1]);
+    const m = Number(dateOnlyMatch[2]);
+    const d = Number(dateOnlyMatch[3]);
+    const dt = new Date(y, m - 1, d);
+    if (
+      Number.isNaN(dt.getTime()) ||
+      dt.getFullYear() !== y ||
+      dt.getMonth() !== m - 1 ||
+      dt.getDate() !== d
+    ) {
+      return null;
+    }
+    return dt;
+  }
+  const dt = new Date(trimmed);
+  if (Number.isNaN(dt.getTime())) return null;
+  return new Date(dt.getFullYear(), dt.getMonth(), dt.getDate());
+}
+
+function extractLocalIsoDate(iso?: string): string {
+  const dt = parseLocalIsoDate(iso);
+  return dt ? toLocalIsoDate(dt) : '';
+}
+
 function formatShortDate(iso?: string): string {
-  if (!iso) return '';
-  const parts = iso.slice(0, 10).split('-').map(Number);
-  if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) return '';
-  const dt = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2]));
+  const dt = parseLocalIsoDate(iso);
+  if (!dt) return '';
   return dt.toLocaleDateString('en-US', {
     month: 'short',
     day: 'numeric',
-    timeZone: 'UTC',
+  });
+}
+
+function formatDateWithWeekday(iso?: string): string {
+  const dt = parseLocalIsoDate(iso);
+  if (!dt) return '';
+  return dt.toLocaleDateString('en-US', {
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
   });
 }
 
 function getLocalTodayIso(): string {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
+  return toLocalIsoDate(new Date());
 }
 
 interface CalendarCell {
@@ -144,13 +185,27 @@ export const PlansScreen: React.FC<PlansScreenProps> = ({
 
   const planStartIso = useMemo(() => {
     if (!currentPlan) return '';
-    if (currentPlan.startDate) return currentPlan.startDate.slice(0, 10);
-    const firstDate = currentPlan.weeks[0]?.days[0]?.scheduledDate;
-    if (firstDate) return firstDate.slice(0, 10);
-    return currentPlan.createdAt.slice(0, 10);
+    const savedStart = extractLocalIsoDate(currentPlan.startDate);
+    if (savedStart) return savedStart;
+
+    let earliest: { pd: number; dateIso: string } | null = null;
+    for (const wk of currentPlan.weeks) {
+      for (const d of wk.days) {
+        const iso = extractLocalIsoDate(d.scheduledDate);
+        if (!iso) continue;
+        const pd = getProgramDayForSession(wk.weekNumber, d);
+        if (!earliest || pd < earliest.pd) {
+          earliest = { pd, dateIso: iso };
+        }
+      }
+    }
+    if (earliest) {
+      return earliest.pd === 1 ? earliest.dateIso : addDaysIso(earliest.dateIso, -(earliest.pd - 1));
+    }
+    return '';
   }, [currentPlan]);
 
-  // Build exact calendar days covering 1..30 / 1..60 / 1..90 (or legacy 1..28 / 1..56 / 1..84)
+  // Build exact calendar days covering 1..30 / 1..60 / 1..90 (or legacy 1..28 / 56 / 84)
   const fullCalendarByMonth = useMemo(() => {
     if (!currentPlan) return [];
     const legacy = isLegacyPlan(currentPlan);
@@ -175,58 +230,89 @@ export const PlansScreen: React.FC<PlansScreenProps> = ({
       ? Math.max(1, Math.ceil(currentPlan.weeks.length / 4))
       : Math.max(1, Math.ceil(totalDays / 30));
 
+    const adaptivePushup = isWeeklyAdaptivePushupPlan(currentPlan);
+    const adaptivePullup = isWeeklyAdaptivePullupPlan(currentPlan);
+
     const months: {
       monthIndex: number;
       startDay: number;
       endDay: number;
+      hasRealDates: boolean;
       weeks: { weekNumber: number; cells: (CalendarCell | null)[] }[];
     }[] = [];
 
     for (let m = 1; m <= totalMonths; m++) {
       const startDay = legacy ? (m - 1) * 28 + 1 : (m - 1) * 30 + 1;
       const endDay = Math.min(totalDays, legacy ? m * 28 : m * 30);
-      const weeksInMonth: { weekNumber: number; cells: (CalendarCell | null)[] }[] = [];
+      const dayCells: CalendarCell[] = [];
+      let hasRealDates = false;
 
-      // Pack days sequentially into crisp 7-column calendar rows ending strictly at endDay
-      for (let rowStart = startDay; rowStart <= endDay; rowStart += 7) {
-        const rowEnd = Math.min(endDay, rowStart + 6);
-        const cells: (CalendarCell | null)[] = [];
-        let rowWeekNum = Math.min(currentPlan.weeks.length, Math.ceil(rowStart / 7));
-
-        const adaptivePushup = isWeeklyAdaptivePushupPlan(currentPlan);
-        const adaptivePullup = isWeeklyAdaptivePullupPlan(currentPlan);
-        for (let pd = rowStart; pd <= rowStart + 6; pd++) {
-          if (pd > rowEnd) {
-            cells.push(null);
-            continue;
-          }
-          const hit = sessionByProgramDay.get(pd);
-          const calendarWeekNum = Math.ceil(pd / 7);
-          const weekExists = currentPlan.weeks.some((w) => w.weekNumber === calendarWeekNum);
-          const isUngenerated = (adaptivePushup || adaptivePullup) && pd <= 28 && !weekExists;
-          const weekNum =
-            hit?.weekNumber ??
-            (isUngenerated
-              ? calendarWeekNum
-              : Math.min(currentPlan.weeks.length, calendarWeekNum));
-          if (pd === rowStart) rowWeekNum = weekNum;
-          const wd = ((pd - 1) % 7) + 1;
-          const dateIso =
-            hit?.session.scheduledDate?.slice(0, 10) || addDaysIso(planStartIso, pd - 1);
-          cells.push({
-            key: `d${pd}`,
-            weekNumber: weekNum,
-            weekDay: wd,
-            programDay: pd,
-            dateIso,
-            session: hit?.session || null,
-            isUngenerated,
-          });
-        }
-        weeksInMonth.push({ weekNumber: rowWeekNum, cells });
+      for (let pd = startDay; pd <= endDay; pd++) {
+        const hit = sessionByProgramDay.get(pd);
+        const calendarWeekNum = Math.ceil(pd / 7);
+        const weekExists = currentPlan.weeks.some((w) => w.weekNumber === calendarWeekNum);
+        const isUngenerated = (adaptivePushup || adaptivePullup) && pd <= 28 && !weekExists;
+        const weekNum =
+          hit?.weekNumber ??
+          (isUngenerated
+            ? calendarWeekNum
+            : Math.min(currentPlan.weeks.length, calendarWeekNum));
+        const wd = ((pd - 1) % 7) + 1;
+        const dateIso =
+          extractLocalIsoDate(hit?.session.scheduledDate) ||
+          (planStartIso ? addDaysIso(planStartIso, pd - 1) : '');
+        if (dateIso) hasRealDates = true;
+        dayCells.push({
+          key: `d${pd}`,
+          weekNumber: weekNum,
+          weekDay: wd,
+          programDay: pd,
+          dateIso,
+          session: hit?.session || null,
+          isUngenerated,
+        });
       }
 
-      months.push({ monthIndex: m, startDay, endDay, weeks: weeksInMonth });
+      const weeksInMonth: { weekNumber: number; cells: (CalendarCell | null)[] }[] = [];
+
+      if (hasRealDates) {
+        let currentRow: (CalendarCell | null)[] = new Array(7).fill(null);
+        let rowWeekNum = dayCells[0]?.weekNumber ?? 1;
+        let hasContent = false;
+        let lastCol = -1;
+
+        for (const cell of dayCells) {
+          const dt = parseLocalIsoDate(cell.dateIso);
+          if (!dt) continue;
+          const col = (dt.getDay() + 6) % 7; // Mon=0..Sun=6 in local timezone
+          if (hasContent && (col === 0 || col <= lastCol)) {
+            weeksInMonth.push({ weekNumber: rowWeekNum, cells: currentRow });
+            currentRow = new Array(7).fill(null);
+            hasContent = false;
+          }
+          if (!hasContent) {
+            rowWeekNum = cell.weekNumber;
+          }
+          currentRow[col] = cell;
+          hasContent = true;
+          lastCol = col;
+        }
+        if (hasContent) {
+          weeksInMonth.push({ weekNumber: rowWeekNum, cells: currentRow });
+        }
+      } else {
+        // Missing start/scheduled dates: pack sequentially without inventing weekday dates
+        for (let i = 0; i < dayCells.length; i += 7) {
+          const slice = dayCells.slice(i, i + 7);
+          const row: (CalendarCell | null)[] = new Array(7).fill(null);
+          slice.forEach((cell, idx) => {
+            row[idx] = cell;
+          });
+          weeksInMonth.push({ weekNumber: slice[0]?.weekNumber ?? 1, cells: row });
+        }
+      }
+
+      months.push({ monthIndex: m, startDay, endDay, hasRealDates, weeks: weeksInMonth });
     }
     return months;
   }, [currentPlan, planStartIso]);
@@ -248,7 +334,45 @@ export const PlansScreen: React.FC<PlansScreenProps> = ({
     );
   }, [currentPlan, selectedWeekNum]);
 
-  const todayIso = useMemo(() => getProgressionTodayIso() || getLocalTodayIso(), []);
+  const [todayIso, setTodayIso] = useState<string>(
+    () => getProgressionTodayIso() || getLocalTodayIso(),
+  );
+
+  // Keep today's local calendar indicator accurate across midnight, reopen, and tab resume
+  useEffect(() => {
+    const syncToday = () => {
+      const next = getProgressionTodayIso() || getLocalTodayIso();
+      setTodayIso((prev) => (prev === next ? prev : next));
+    };
+    let timerId: number | undefined;
+    const scheduleNextMidnight = () => {
+      const now = new Date();
+      const nextMidnight = new Date(
+        now.getFullYear(),
+        now.getMonth(),
+        now.getDate() + 1,
+        0,
+        0,
+        1,
+      );
+      const delayMs = Math.max(1000, nextMidnight.getTime() - now.getTime());
+      timerId = window.setTimeout(() => {
+        syncToday();
+        scheduleNextMidnight();
+      }, delayMs);
+    };
+    scheduleNextMidnight();
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') syncToday();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('focus', syncToday);
+    return () => {
+      if (timerId !== undefined) window.clearTimeout(timerId);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('focus', syncToday);
+    };
+  }, []);
 
   const progression = useMemo(
     () =>
@@ -360,7 +484,7 @@ export const PlansScreen: React.FC<PlansScreenProps> = ({
             </button>
           )}
           <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900 dark:text-slate-100 truncate">
-            {currentPlan ? currentPlan.goalTitle : 'Plans'}
+            {currentPlan ? getVisibleGoalTitle(currentPlan) : 'Plans'}
           </h1>
         </div>
         <button
@@ -403,7 +527,9 @@ export const PlansScreen: React.FC<PlansScreenProps> = ({
                     : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300'
                 }`}
               >
-                {p.goalTitle} · {p.durationMonths}M
+                {isKnockKneesPlan(p)
+                  ? `${getVisibleGoalTitle(p)} · Weekly`
+                  : `${getVisibleGoalTitle(p)} · ${p.durationMonths}M`}
               </button>
             );
           })}
@@ -625,6 +751,19 @@ export const PlansScreen: React.FC<PlansScreenProps> = ({
             updatedAt: new Date().toISOString(),
           });
         };
+
+        if (isKnockKneesPlan(currentPlan)) {
+          return (
+            <KnockKneesPlanView
+              plan={currentPlan}
+              workouts={workouts}
+              onLaunchWorkout={onLaunchWorkout}
+              onDeletePlan={(id) => {
+                void deletePlan(id);
+              }}
+            />
+          );
+        }
 
         return (
         <div className="space-y-4">
@@ -1138,12 +1277,14 @@ export const PlansScreen: React.FC<PlansScreenProps> = ({
               )}
             </div>
 
-            {/* Weekday header row */}
-            <div className="grid grid-cols-7 gap-1 text-center text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-              {WEEKDAY_LABELS.map((lbl, idx) => (
-                <span key={idx}>{lbl}</span>
-              ))}
-            </div>
+            {/* Weekday header row (shown only when real dates are available) */}
+            {activeMonthData?.hasRealDates && (
+              <div className="grid grid-cols-7 gap-1 text-center text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                {WEEKDAY_LABELS.map((lbl, idx) => (
+                  <span key={idx}>{lbl}</span>
+                ))}
+              </div>
+            )}
 
             {/* Calendar rows: exact days within selected month (30 / 60 / 90 or legacy 28 / 56 / 84) */}
             {activeMonthData && (
@@ -1175,9 +1316,8 @@ export const PlansScreen: React.FC<PlansScreenProps> = ({
                       const isInProgress = status === 'in_progress';
                       const isMissed = status === 'missed';
                       const isLocked = status === 'locked';
-                      const isCurrentDay =
-                        currentProgramDay?.day === cell.programDay ||
-                        Boolean(dayState?.isNextRequired);
+                      const isToday = Boolean(cell.dateIso && cell.dateIso === todayIso);
+                      const cellDateLabel = cell.dateIso ? formatDateWithWeekday(cell.dateIso) : '';
 
                       if (cell.isUngenerated) {
                         return (
@@ -1186,16 +1326,21 @@ export const PlansScreen: React.FC<PlansScreenProps> = ({
                             type="button"
                             data-ungenerated="true"
                             data-program-day={cell.programDay}
+                            data-date={cell.dateIso || undefined}
+                            data-today={isToday ? 'true' : undefined}
+                            aria-current={isToday ? 'date' : undefined}
                             aria-pressed={isSelected}
                             onClick={() => {
                               setSelectedWeekNum(cell.weekNumber);
                               setSelectedCellKey(cell.key);
                             }}
-                            aria-label={`Day ${cell.programDay} — Week ${cell.weekNumber} not yet generated`}
+                            aria-label={`Day ${cell.programDay}${cellDateLabel ? `, ${cellDateLabel}` : ''} — Week ${cell.weekNumber} not yet generated`}
                             className={`min-h-[46px] sm:min-h-[52px] rounded-lg border border-dashed flex flex-col items-center justify-center px-0.5 py-1 text-[11px] sm:text-xs tabular-nums transition-all bg-slate-50/70 dark:bg-slate-900/40 text-slate-400 dark:text-slate-500 border-slate-300/80 dark:border-slate-700/80 ${
                               isSelected
                                 ? 'ring-2 ring-[var(--kc-accent-stroke)] ring-offset-1 ring-offset-[var(--kc-surface)]'
-                                : ''
+                                : isToday
+                                  ? 'ring-1 ring-slate-500/70 dark:ring-slate-400/70'
+                                  : ''
                             }`}
                           >
                             <span className="font-medium leading-none">D{cell.programDay}</span>
@@ -1212,10 +1357,13 @@ export const PlansScreen: React.FC<PlansScreenProps> = ({
                             key={cell.key}
                             data-rest-day="true"
                             data-day-status="rest"
-                            aria-label={`Day ${cell.programDay} — Rest day`}
+                            data-date={cell.dateIso || undefined}
+                            data-today={isToday ? 'true' : undefined}
+                            aria-current={isToday ? 'date' : undefined}
+                            aria-label={`Day ${cell.programDay}${cellDateLabel ? `, ${cellDateLabel}` : ''} — Rest day`}
                             className={`min-h-[46px] sm:min-h-[52px] rounded-lg border border-dashed flex flex-col items-center justify-center px-0.5 py-1 text-[11px] sm:text-xs tabular-nums select-none cursor-default ${
-                              isCurrentDay
-                                ? 'bg-slate-100/90 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300 border-slate-400 dark:border-slate-500'
+                              isToday
+                                ? 'bg-slate-100/90 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300 border-slate-400 dark:border-slate-500 ring-1 ring-slate-500/70 dark:ring-slate-400/70'
                                 : 'bg-slate-50/80 dark:bg-slate-900/60 text-slate-400 dark:text-slate-500 border-slate-200 dark:border-slate-800'
                             }`}
                           >
@@ -1281,16 +1429,19 @@ export const PlansScreen: React.FC<PlansScreenProps> = ({
                           type="button"
                           data-day-status={isTestSkippedCell ? 'test_skipped' : status}
                           data-program-day={cell.programDay}
+                          data-date={cell.dateIso || undefined}
+                          data-today={isToday ? 'true' : undefined}
+                          aria-current={isToday ? 'date' : undefined}
                           aria-pressed={isSelected}
                           onClick={() => {
                             setSelectedWeekNum(cell.weekNumber);
                             setSelectedCellKey(cell.key);
                           }}
-                          aria-label={`Day ${cell.programDay}, ${formatShortDate(cell.dateIso)} — ${statusLabel}`}
+                          aria-label={`Day ${cell.programDay}${cellDateLabel ? `, ${cellDateLabel}` : ''} — ${statusLabel}`}
                           className={`min-h-[46px] sm:min-h-[52px] rounded-lg border flex flex-col items-center justify-center px-0.5 py-1 text-[11px] sm:text-xs tabular-nums transition-all ${cellStyle} ${
                             isSelected
                               ? 'ring-2 ring-[var(--kc-accent-stroke)] ring-offset-1 ring-offset-[var(--kc-surface)]'
-                              : isCurrentDay
+                              : isToday
                                 ? 'ring-1 ring-slate-500/70 dark:ring-slate-400/70'
                                 : ''
                           }`}
@@ -1368,8 +1519,8 @@ export const PlansScreen: React.FC<PlansScreenProps> = ({
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
                   <p className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                    Day {selectedCell.programDay} · Week {selectedCell.weekNumber} ·{' '}
-                    {formatShortDate(selectedCell.dateIso)}
+                    Day {selectedCell.programDay} · Week {selectedCell.weekNumber}
+                    {selectedCell.dateIso ? ` · ${formatDateWithWeekday(selectedCell.dateIso)}` : ''}
                   </p>
                   <h3 className="mt-0.5 text-base sm:text-lg font-semibold text-slate-900 dark:text-slate-100">
                     {selectedCell.isUngenerated
@@ -1490,11 +1641,6 @@ export const PlansScreen: React.FC<PlansScreenProps> = ({
                               {!isGroupedStrengthPlan && (
                                 <span className="font-mono text-xs font-semibold text-slate-800 dark:text-slate-100 whitespace-nowrap tabular-nums">
                                   {pe.sets} × {pe.reps}
-                                </span>
-                              )}
-                              {isGroupedStrengthPlan && (
-                                <span className="text-[10px] font-semibold uppercase tracking-wide text-[#087F73] dark:text-[#5EEAD4]">
-                                  3D
                                 </span>
                               )}
                               <ChevronDown
@@ -1900,7 +2046,7 @@ export const PlansScreen: React.FC<PlansScreenProps> = ({
                             </p>
                             <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
                               Day {pd}
-                              {day.scheduledDate ? ` · ${formatShortDate(day.scheduledDate)}` : ''} ·{' '}
+                              {day.scheduledDate ? ` · ${formatDateWithWeekday(day.scheduledDate)}` : ''} ·{' '}
                               {day.exercises.length} exercises · ~{day.estimatedMinutes}m
                             </p>
                           </div>

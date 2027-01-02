@@ -57,6 +57,8 @@ export interface ExerciseDemoPlayerProps {
   minimal?: boolean;
   aspectClass?: string;
   fallbackText?: string;
+  /** Hide the top-right 3D badge when clean presentation is desired (e.g. Knock Knees) */
+  hideBadge?: boolean;
 }
 
 function useDocumentTheme(): 'light' | 'dark' {
@@ -88,6 +90,7 @@ export const ExerciseDemoPlayer: React.FC<ExerciseDemoPlayerProps> = ({
   minimal = false,
   aspectClass = 'aspect-[4/3] sm:aspect-[16/10]',
   fallbackText,
+  hideBadge = false,
 }) => {
   const spec = getExercise3DSpec(exerciseId);
   const theme = useDocumentTheme();
@@ -158,7 +161,7 @@ export const ExerciseDemoPlayer: React.FC<ExerciseDemoPlayerProps> = ({
             fallback={
               <div className="flex h-full w-full flex-col items-center justify-center gap-2 text-xs text-slate-500 dark:text-slate-400">
                 <div className="h-5 w-5 rounded-full border-2 border-[#087F73]/30 border-t-[#087F73] animate-spin" />
-                <span>Preparing 3D demo…</span>
+                <span>{hideBadge ? 'Preparing demo…' : 'Preparing 3D demo…'}</span>
               </div>
             }
           >
@@ -238,7 +241,7 @@ export const ExerciseDemoPlayer: React.FC<ExerciseDemoPlayerProps> = ({
             fallback={
               <div className="flex h-full w-full flex-col items-center justify-center gap-2 text-xs text-slate-500 dark:text-slate-400">
                 <div className="h-5 w-5 rounded-full border-2 border-teal-500/30 border-t-teal-600 animate-spin" />
-                <span>Loading 3D form demo…</span>
+                <span>{hideBadge ? 'Loading form demo…' : 'Loading 3D form demo…'}</span>
               </div>
             }
           >
@@ -261,9 +264,11 @@ export const ExerciseDemoPlayer: React.FC<ExerciseDemoPlayerProps> = ({
         </div>
 
         {/* Subtle 3D label top-right */}
-        <div className="pointer-events-none absolute top-2.5 right-2.5 rounded-md bg-teal-700/90 px-2 py-0.5 text-[10px] font-semibold tracking-wide text-white">
-          3D
-        </div>
+        {!hideBadge && (
+          <div className="pointer-events-none absolute top-2.5 right-2.5 rounded-md bg-teal-700/90 px-2 py-0.5 text-[10px] font-semibold tracking-wide text-white">
+            3D
+          </div>
+        )}
       </div>
 
       {/* Unified compact bottom control bar */}

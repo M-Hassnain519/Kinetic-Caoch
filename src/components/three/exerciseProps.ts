@@ -25,6 +25,8 @@ export interface ExerciseProps {
     benchLowZ: number;
     towelAnchorPos: THREE.Vector3;
     bandAnchorLeft: THREE.Vector3;
+    stepBoxHeight: number;
+    stepBoxX: number;
   };
 }
 
@@ -183,6 +185,8 @@ export function createExerciseProps(maxAnisotropy: number): ExerciseProps {
     benchLowZ: -0.78,
     towelAnchorPos: new THREE.Vector3(0, 1.15, 0.72),
     bandAnchorLeft: new THREE.Vector3(0.75, 1.0, 0.05),
+    stepBoxHeight: 0.14,
+    stepBoxX: 0.16,
   };
 
   // ── 1. Exercise Mat (top flush near y = 0.001 so barefoot toes are completely visible) ─
@@ -347,6 +351,43 @@ export function createExerciseProps(maxAnisotropy: number): ExerciseProps {
   alignGuideGroup.add(line, dotTop, floorMark);
   group.add(alignGuideGroup);
 
+  // ── 13. Flat Towel on Mat (towel scrunches) ──────────────────
+  const towelFlatGroup = new THREE.Group();
+  const towelBase = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.006, 0.44), towelMat);
+  towelBase.position.set(0, 0.004, 0.18);
+  towelBase.receiveShadow = true;
+  const towelFold1 = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.009, 0.045), towelMat);
+  towelFold1.position.set(0, 0.006, 0.25);
+  const towelFold2 = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.009, 0.042), towelMat);
+  towelFold2.position.set(0, 0.006, 0.31);
+  const towelEdge = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.007, 0.018), guideMat);
+  towelEdge.position.set(0, 0.005, 0.39);
+  towelFlatGroup.add(towelBase, towelFold1, towelFold2, towelEdge);
+  group.add(towelFlatGroup);
+
+  // ── 14. Mini Resistance Band Loop (wall banded squat) ────────
+  const miniBandGroup = new THREE.Group();
+  const miniBandLoop = new THREE.Mesh(new THREE.TorusGeometry(0.145, 0.014, 10, 32), bandMat);
+  miniBandLoop.rotation.x = Math.PI / 2;
+  miniBandLoop.scale.set(1.28, 0.62, 1.0);
+  miniBandLoop.position.set(0, 0.56, 0.05);
+  miniBandLoop.castShadow = true;
+  miniBandGroup.add(miniBandLoop);
+  group.add(miniBandGroup);
+
+  // ── 15. Low Sturdy Step Box (lateral step-downs) ─────────────
+  const stepBoxGroup = new THREE.Group();
+  const stepTop = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.032, 0.42), woodMat);
+  stepTop.position.set(anchors.stepBoxX, anchors.stepBoxHeight - 0.016, 0.0);
+  stepTop.castShadow = true;
+  stepTop.receiveShadow = true;
+  const stepBase = new THREE.Mesh(new THREE.BoxGeometry(0.34, anchors.stepBoxHeight - 0.032, 0.4), steelMat);
+  stepBase.position.set(anchors.stepBoxX, (anchors.stepBoxHeight - 0.032) / 2, 0.0);
+  stepBase.castShadow = true;
+  stepBase.receiveShadow = true;
+  stepBoxGroup.add(stepTop, stepBase);
+  group.add(stepBoxGroup);
+
   const presetMap: Record<Exclude<PropPresetKey, 'none'>, THREE.Object3D[]> = {
     mat: [matGroup],
     wall: [wallGroup],
@@ -360,6 +401,9 @@ export function createExerciseProps(maxAnisotropy: number): ExerciseProps {
     towel_anchor: [towelGroup],
     band_rotate: [bandRotateGroup],
     align_guide: [alignGuideGroup],
+    towel_flat: [towelFlatGroup],
+    mini_band_knees: [miniBandGroup],
+    step_box: [stepBoxGroup],
   };
 
   const allSubgroups = [
@@ -375,6 +419,9 @@ export function createExerciseProps(maxAnisotropy: number): ExerciseProps {
     towelGroup,
     bandRotateGroup,
     alignGuideGroup,
+    towelFlatGroup,
+    miniBandGroup,
+    stepBoxGroup,
   ];
 
   const setPreset = (keys: PropPresetKey[], bandStretch = 0.5) => {
@@ -410,6 +457,31 @@ export function createExerciseProps(maxAnisotropy: number): ExerciseProps {
     if (towelGroup.visible) {
       towelStrap.scale.set(1, THREE.MathUtils.lerp(0.85, 1.25, bandStretch), 1);
       towelStrap.position.z = anchors.towelAnchorPos.z - THREE.MathUtils.lerp(0.24, 0.36, bandStretch);
+    }
+
+    // Flat towel gentle bunching ripple for towel scrunches
+    if (towelFlatGroup.visible) {
+      towelFold1.scale.set(1, THREE.MathUtils.lerp(0.8, 2.35, bandStretch), 1);
+      towelFold1.position.y = 0.005 + bandStretch * 0.008;
+      towelFold1.position.z = THREE.MathUtils.lerp(0.27, 0.21, bandStretch);
+      towelFold2.scale.set(1, THREE.MathUtils.lerp(0.75, 2.05, bandStretch), 1);
+      towelFold2.position.y = 0.005 + bandStretch * 0.006;
+      towelFold2.position.z = THREE.MathUtils.lerp(0.34, 0.27, bandStretch);
+      towelEdge.position.z = THREE.MathUtils.lerp(0.39, 0.31, bandStretch);
+    }
+
+    // Mini resistance band loop follows squat depth & gentle outward tension
+    if (miniBandGroup.visible) {
+      miniBandLoop.position.set(
+        0,
+        THREE.MathUtils.lerp(0.57, 0.50, bandStretch),
+        THREE.MathUtils.lerp(-0.18, 0.02, bandStretch),
+      );
+      miniBandLoop.scale.set(
+        THREE.MathUtils.lerp(1.26, 1.48, bandStretch),
+        THREE.MathUtils.lerp(0.62, 0.82, bandStretch),
+        1.0,
+      );
     }
   };
 

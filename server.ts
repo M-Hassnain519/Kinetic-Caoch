@@ -74,14 +74,16 @@ const DifficultySchema = z.enum(['beginner', 'normal', 'challenging']);
 
 const REP_BENCHMARK_GOALS = new Set(['pushups', 'pullups', 'lower_body', 'core']);
 const FUNCTIONAL_SUPPORT_EXERCISE_IDS: Record<string, Set<string>> = {
-  // Lower-limb strength, hip/knee control, balance, and functional movement
+  // Knock Knees strengthening, hip/glute/core & foot-arch routine (exact 8 approved exercises)
   knee_alignment: new Set([
-    'bodyweight-squat',
-    'glute-bridge',
+    'butterfly-stretch',
+    'calf-ankle-mobility',
+    'towel-scrunches',
     'side-lying-clamshell',
-    'wall-sit',
-    'spanish-tempo-hinge',
-    'split-squat',
+    'side-lying-hip-abduction',
+    'glute-bridge',
+    'wall-banded-squat',
+    'lateral-step-downs',
   ]),
   // Upper-limb strength, shoulder and arm function, and mobility
   carrying_angle: new Set([
@@ -547,7 +549,7 @@ Strict coaching & safety rules:
    - Never claim exercises diagnose medical conditions or structurally correct knock knees (genu valgum).
    - Never claim exercises alter natural elbow carrying angle.
    - Never guarantee exercises structurally rebuild flat feet (pes planus).
-   - Always frame Knee Support, Carrying Angle, and Flat Feet as general functional strength, mobility, balance, and movement comfort.
+   - Always frame Knock Knees, Carrying Angle, and Flat Feet as general functional strength, mobility, balance, and movement comfort.
 6. Respect reported injuries/limitations, user's selected equipment, session length, difficulty, and recovery status.
 7. Only select exerciseId values from the provided availableExercises list. Use simple, everyday English.`;
 
@@ -815,11 +817,10 @@ const GOAL_TRAINING_DIRECTIVES: Record<string, string> = {
 - Use deadHangSeconds to set dead-hang hold duration at ~55–75% of peak (clamped safely 10–45s in Month 1).
 - Keep pulling volume strictly submaximal (50–65% of peak reps). Respect gripComfort carefully (lower sets & longer rest if "tender" or "mild_tightness").`,
 
-  knee_support: `Goal-specific Knee Support foundation (distinct 6-exercise lower-limb programme):
-- Use ONLY the provided 6 Knee Support exercises (lower-limb strength, hip/knee control, balance, and functional movement).
-- Keep the standardized 6-exercise structure consistent for this goal and difficulty — adjust sets, reps, hold times, and rest periods using dailyComfort, functionalLimitations, symptoms, clinicalEvaluation, and activityHistory without removing exercises.
-- When dailyComfort is "sensitive" or clinicalEvaluation is "not_yet", start gently (2–3 sets, shorter holds, +15s rest, calm non-diagnostic cues).
-- Never claim to diagnose medical conditions or structurally straighten knees (genu valgum). Keep coaching cues calm and supportive.`,
+  knee_support: `Goal-specific Knock Knees weekly strengthening routine (exact 8 approved exercises):
+- Use ONLY the 8 approved Knock Knees exercises (Butterfly Stretch, Calf & Ankle Mobility, Towel Scrunches, Clamshells, Side-Lying Hip Abduction, Glute Bridge, Wall Squat / Banded Squat, Lateral Step-Downs).
+- Arrange strictly on non-consecutive training days (Mon/Wed/Fri) with at least one recovery day between sessions.
+- Never claim to diagnose medical conditions or promise structural correction. Recommend professional assessment for persistent or worsening pain.`,
 
   carrying_angle: `Goal-specific Carrying Angle foundation (distinct 6-exercise upper-limb programme):
 - Use ONLY the provided 6 Carrying Angle exercises (upper-limb strength, shoulder and arm control, and upper-body mobility).
@@ -1312,7 +1313,7 @@ Strict quality rules:
 - Use simple, everyday English in titles, coaching notes, and tempo notes.
 - Progress gradually across weeks and from the prior month summary (sets, reps, hold time, tempo, or harder variation from the allowed list).
 - Never prescribe max-effort failure training every day. Rest days occur between scheduled session days.${conservativeWorkload ? '\n- Conservative safety bound: keep working sets <= 4 and rest >= 45s because difficulty is beginner or sensitivity/pain/tender-grip was noted.' : ''}
-- For Knee Support, Carrying Angle, and Flat Feet: strictly non-diagnostic functional strength, mobility, balance, and movement comfort — NEVER promise structural bone correction.
+- For Knock Knees, Carrying Angle, and Flat Feet: strictly non-diagnostic functional strength, mobility, balance, and movement comfort — NEVER promise structural bone correction.
 - Do NOT promise guaranteed rep increases.`;
 
   const checkVariation = availableExercises.length >= 4;
@@ -2630,7 +2631,7 @@ Follow these scenario rules strictly:
 - Scenario B (Unchanged or high fatigue): If RPE >= 9, struggled/fatigued_form, or recoveryState is fatigued, set "deload" or "modify_for_recovery". If performance is steady at RPE 7-8, use "maintain".
 - Scenario A (Positive progress): Only choose "progress" when painReported is false, the session was completed as planned, techniqueQuality is "strict" or "mostly_good", RPE <= 6, recoveryState is "fresh" or "normal", and history supports readiness. Cap set increases at +1 set max per exercise.
 - Exercise IDs: Only include exerciseId values present in nextSession.exercises (return [] if nextSession is null).
-- Language: Plain everyday English. Mention only actual numbers from the payload — never fabricate progress or make medical/diagnostic claims for Knee Support, Carrying Angle, or Flat Feet.`;
+- Language: Plain everyday English. Mention only actual numbers from the payload — never fabricate progress or make medical/diagnostic claims for Knock Knees, Carrying Angle, or Flat Feet.`;
 
   try {
     const interaction = await ai.interactions.create({

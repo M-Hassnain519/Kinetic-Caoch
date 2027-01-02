@@ -19,6 +19,7 @@ import { GoalCard } from '../components/GoalCard';
 import { PWAInstallButton } from '../components/PWAInstallButton';
 import { getPlanDurationLabel, getPlanTotalDays } from '../lib/programDuration';
 import { computePlanProgression, getLocalTodayIso } from '../lib/progressionRules';
+import { getVisibleGoalTitle, isKnockKneesPlan } from '../lib/knockKnees';
 import type {
   ActiveWorkoutDraft,
   GoalId,
@@ -106,6 +107,16 @@ function computePlanMetrics(
         dayLabel = `Day ${Math.min(totalCalendarDays, diffDays)} of ${totalCalendarDays}`;
       }
     }
+  }
+
+  if (isKnockKneesPlan(plan)) {
+    return {
+      durationLabel: 'Weekly routine',
+      dayLabel: 'Mon · Wed · Fri + Recovery days',
+      completionPct: 0,
+      completedSessions,
+      totalSessions: Math.max(3, totalSessions),
+    };
   }
 
   const durationLabel = getPlanDurationLabel(plan);
@@ -245,7 +256,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             src={heroImage}
             alt={
               primaryActivePlan
-                ? `${primaryActivePlan.goalTitle} featured workout photo`
+                ? `${getVisibleGoalTitle(primaryActivePlan)} featured workout photo`
                 : 'Athletes performing dynamic bodyweight training'
             }
             referrerPolicy="no-referrer"
@@ -282,13 +293,15 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
             <h1 className="font-display text-[1.35rem] sm:text-[1.85rem] lg:text-[2.1rem] font-extrabold tracking-tight text-white leading-[1.08]">
               {primaryActivePlan
-                ? primaryActivePlan.goalTitle
+                ? getVisibleGoalTitle(primaryActivePlan)
                 : 'Full-Body Strength'}
             </h1>
 
             <p className="text-[12.5px] sm:text-sm text-white/85 leading-snug whitespace-nowrap truncate">
               {primaryActivePlan && primaryActiveMetrics
-                ? `${primaryActiveMetrics.dayLabel} · ${primaryActiveMetrics.completionPct}% done`
+                ? isKnockKneesPlan(primaryActivePlan)
+                  ? 'Repeatable weekly routine · Mon / Wed / Fri'
+                  : `${primaryActiveMetrics.dayLabel} · ${primaryActiveMetrics.completionPct}% done`
                 : `Plans tailored to your level · ${fullBodyCount} exercises`}
             </p>
           </div>
@@ -317,13 +330,13 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         </div>
 
         {/* Live completion bar across bottom edge for active hero plan */}
-        {primaryActivePlan && primaryActiveMetrics && (
+        {primaryActivePlan && primaryActiveMetrics && !isKnockKneesPlan(primaryActivePlan) && (
           <div
             role="progressbar"
             aria-valuenow={primaryActiveMetrics.completionPct}
             aria-valuemin={0}
             aria-valuemax={100}
-            aria-label={`${primaryActivePlan.goalTitle} progress`}
+            aria-label={`${getVisibleGoalTitle(primaryActivePlan)} progress`}
             className="absolute inset-x-0 bottom-0 h-1 bg-white/20"
           >
             <div
@@ -422,7 +435,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                       {!thumbFailed && (
                         <img
                           src={goal.theme.image}
-                          alt={`${plan.goalTitle} preview`}
+                          alt={`${getVisibleGoalTitle(plan)} preview`}
                           referrerPolicy="no-referrer"
                           onError={() => markImageFailed(`active_${plan.id}`)}
                           className={`w-full h-full object-cover ${goal.imagePosition || 'object-center'}`}
@@ -432,27 +445,38 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                     <div className="min-w-0 flex-1">
                       <div className="flex items-baseline justify-between gap-2">
                         <h3 className="font-display text-[15px] font-bold text-[#101B3D] dark:text-white truncate">
-                          {plan.goalTitle}
+                          {getVisibleGoalTitle(plan)}
                         </h3>
-                        <span
-                          className={`font-mono text-sm font-bold tabular-nums shrink-0 ${goal.theme.accentTextClass}`}
-                        >
-                          {metrics.completionPct}%
-                        </span>
+                        {isKnockKneesPlan(plan) ? (
+                          <span
+                            className={`text-[11px] font-bold shrink-0 ${goal.theme.accentTextClass}`}
+                          >
+                            Weekly
+                          </span>
+                        ) : (
+                          <span
+                            className={`font-mono text-sm font-bold tabular-nums shrink-0 ${goal.theme.accentTextClass}`}
+                          >
+                            {metrics.completionPct}%
+                          </span>
+                        )}
                       </div>
                       <p className="mt-0.5 text-xs text-[#4A5A78] dark:text-slate-300 tabular-nums truncate">
-                        {metrics.durationLabel} · {metrics.dayLabel}
+                        {isKnockKneesPlan(plan)
+                          ? '8 exercises · Mon / Wed / Fri'
+                          : `${metrics.durationLabel} · ${metrics.dayLabel}`}
                       </p>
                     </div>
                   </div>
 
+                  {!isKnockKneesPlan(plan) && (
                   <div className="relative space-y-1.5 mt-auto">
                     <div
                       role="progressbar"
                       aria-valuenow={metrics.completionPct}
                       aria-valuemin={0}
                       aria-valuemax={100}
-                      aria-label={`${plan.goalTitle} completion`}
+                      aria-label={`${getVisibleGoalTitle(plan)} completion`}
                       className="h-1.5 w-full rounded-full bg-slate-200/80 dark:bg-white/10 overflow-hidden"
                     >
                       <div
@@ -475,6 +499,20 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                       </span>
                     </div>
                   </div>
+                  )}
+                  {isKnockKneesPlan(plan) && (
+                    <div className="relative flex items-center justify-between text-xs mt-auto pt-1">
+                      <span className="text-[#4A5A78] dark:text-slate-300">
+                        Repeats weekly
+                      </span>
+                      <span
+                        className={`inline-flex items-center gap-0.5 font-semibold ${goal.theme.accentTextClass} group-hover:translate-x-0.5 transition-transform`}
+                      >
+                        <span>Open</span>
+                        <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+                      </span>
+                    </div>
+                  )}
                 </button>
               );
             })}

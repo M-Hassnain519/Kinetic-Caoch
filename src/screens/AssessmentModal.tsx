@@ -19,11 +19,13 @@ import {
   findAssessmentForProgram,
   getFieldOptionLabel,
   GOAL_ASSESSMENT_FLOWS,
+  isAssessmentFieldVisible,
   normalizeSavedAssessmentAnswers,
   resolveProgramKey,
   validateAssessmentField,
   type AssessmentFieldDef,
 } from '../data/assessments';
+import { buildKnockKneesPlan } from '../lib/knockKnees';
 import { getTargetDaysForDuration } from '../lib/programDuration';
 import type {
   AssessmentRecord,
@@ -309,6 +311,7 @@ export const AssessmentModal: React.FC<AssessmentModalProps> = ({
     if (!stepDef) return true;
     const errs: Record<string, string> = {};
     for (const f of stepDef.fields) {
+      if (!isAssessmentFieldVisible(f, answers)) continue;
       const raw =
         f.type === 'duration'
           ? flow.fixedDurationMonths || durationMonths
@@ -362,6 +365,7 @@ export const AssessmentModal: React.FC<AssessmentModalProps> = ({
       const stepDef = flow.steps[i];
       const errs: Record<string, string> = {};
       for (const f of stepDef.fields) {
+        if (!isAssessmentFieldVisible(f, answers)) continue;
         const raw =
           f.type === 'duration'
             ? flow.fixedDurationMonths || durationMonths
@@ -444,22 +448,40 @@ export const AssessmentModal: React.FC<AssessmentModalProps> = ({
           ? profile.gender
           : undefined;
 
-      const plan = await requestAIPlan({
-        goalId: flow.goalId,
-        durationMonths: effectiveDuration,
-        difficulty: effectiveDifficulty,
-        startDate: todayIsoDate(),
-        profile: {
-          ...profile,
-          age: safeAge,
-          experience: resolvedExperience,
-          equipment: resolvedEquipment,
-          gender: safeGender,
-        },
-        assessment: assessmentPayload,
-        goalTitleOverride: programKey === 'full_body' ? 'Full Body Workout' : undefined,
-        fullBody: programKey === 'full_body',
-      });
+      const plan =
+        programKey === 'knee_support'
+          ? buildKnockKneesPlan({
+              startDate: todayIsoDate(),
+              profile: {
+                ...profile,
+                age: safeAge,
+                experience: resolvedExperience,
+                equipment: resolvedEquipment,
+                gender: safeGender,
+              },
+              minutesPerDay: Number(answers.minutesPerDay || 25),
+              hasKneePain: String(answers.hasKneePain || 'no_pain'),
+              kneePainLocation:
+                answers.hasKneePain && answers.hasKneePain !== 'no_pain'
+                  ? String(answers.kneePainLocation || '')
+                  : undefined,
+            })
+          : await requestAIPlan({
+              goalId: flow.goalId,
+              durationMonths: effectiveDuration,
+              difficulty: effectiveDifficulty,
+              startDate: todayIsoDate(),
+              profile: {
+                ...profile,
+                age: safeAge,
+                experience: resolvedExperience,
+                equipment: resolvedEquipment,
+                gender: safeGender,
+              },
+              assessment: assessmentPayload,
+              goalTitleOverride: programKey === 'full_body' ? 'Full Body Workout' : undefined,
+              fullBody: programKey === 'full_body',
+            });
 
       const record: AssessmentRecord = {
         id: `assess-${programKey}-${Date.now()}`,
@@ -614,8 +636,9 @@ export const AssessmentModal: React.FC<AssessmentModalProps> = ({
                 </p>
               </div>
               <p className="text-xs text-[var(--kc-ink-muted)] max-w-xs leading-relaxed tabular-nums">
-                Creating your {durationMonths}-month {flow.shortTitle} schedule (
-                {getTargetDaysForDuration(durationMonths)} days).
+                {programKey === 'knee_support'
+                  ? 'Organizing your repeatable weekly Knock Knees routine.'
+                  : `Creating your ${durationMonths}-month ${flow.shortTitle} schedule (${getTargetDaysForDuration(durationMonths)} days).`}
               </p>
             </div>
           ) : savedOutcome ? (
@@ -642,19 +665,23 @@ export const AssessmentModal: React.FC<AssessmentModalProps> = ({
 
               <div className="rounded-2xl bg-[var(--kc-bg)] border border-[var(--kc-border)] divide-y divide-[var(--kc-border)]">
                 <div className="px-4 py-2.5 flex items-baseline justify-between gap-3 text-xs sm:text-sm">
-                  <span className="text-[var(--kc-ink-muted)]">Duration</span>
+                  <span className="text-[var(--kc-ink-muted)]">Schedule</span>
                   <span className="font-medium text-[var(--kc-ink)] tabular-nums">
-                    {programKey === 'pushups' || programKey === 'pullups'
-                      ? '30 Days / 4 Weeks'
-                      : `${durationMonths} ${durationMonths === 1 ? 'Month' : 'Months'}`}
+                    {programKey === 'knee_support'
+                      ? 'Repeatable weekly routine'
+                      : programKey === 'pushups' || programKey === 'pullups'
+                        ? '30 Days / 4 Weeks'
+                        : `${durationMonths} ${durationMonths === 1 ? 'Month' : 'Months'}`}
                   </span>
                 </div>
-                {programKey !== 'pushups' && programKey !== 'pullups' && (
-                  <div className="px-4 py-2.5 flex items-baseline justify-between gap-3 text-xs sm:text-sm">
-                    <span className="text-[var(--kc-ink-muted)]">Intensity</span>
-                    <span className="font-medium text-[var(--kc-ink)] capitalize">{difficulty}</span>
-                  </div>
-                )}
+                {programKey !== 'pushups' &&
+                  programKey !== 'pullups' &&
+                  programKey !== 'knee_support' && (
+                    <div className="px-4 py-2.5 flex items-baseline justify-between gap-3 text-xs sm:text-sm">
+                      <span className="text-[var(--kc-ink-muted)]">Intensity</span>
+                      <span className="font-medium text-[var(--kc-ink)] capitalize">{difficulty}</span>
+                    </div>
+                  )}
                 {flow.summaryFields.map((sf) => {
                   const formatted = formatSummaryValue(sf.id, sf.suffix);
                   if (!formatted) return null;
@@ -736,7 +763,9 @@ export const AssessmentModal: React.FC<AssessmentModalProps> = ({
               </div>
 
               <div className="space-y-5">
-                {currentStep.fields.map((field) => {
+                {currentStep.fields
+                  .filter((field) => isAssessmentFieldVisible(field, answers))
+                  .map((field) => {
                   const err = fieldErrors[field.id];
                   const inputId = `assess-${programKey}-${field.id}`;
                   const errId = `${inputId}-err`;
@@ -1200,16 +1229,20 @@ export const AssessmentModal: React.FC<AssessmentModalProps> = ({
 
               <div className="space-y-1">
                 <h3 className="font-display text-xl font-bold text-[var(--kc-ink)]">
-                  {programKey === 'pushups' || programKey === 'pullups'
-                    ? 'Ready to build your 30-day plan'
-                    : 'Review your answers'}
+                  {programKey === 'knee_support'
+                    ? 'Ready to build your weekly routine'
+                    : programKey === 'pushups' || programKey === 'pullups'
+                      ? 'Ready to build your 30-day plan'
+                      : 'Review your answers'}
                 </h3>
                 <p className="text-sm text-[var(--kc-ink-muted)] leading-relaxed">
-                  {programKey === 'pushups'
-                    ? 'Tap any row to edit before creating your 30 Days / 4 Weeks Push-ups programme.'
-                    : programKey === 'pullups'
-                      ? 'Tap any row to edit before creating your 30 Days / 4 Weeks Pull-ups programme.'
-                      : `Tap any row to adjust before creating your ${durationMonths}-month ${flow.shortTitle} programme.`}
+                  {programKey === 'knee_support'
+                    ? 'Repeatable Monday / Wednesday / Friday sessions with recovery days in between — no 30-day lock or max-rep test.'
+                    : programKey === 'pushups'
+                      ? 'Tap any row to edit before creating your 30 Days / 4 Weeks Push-ups programme.'
+                      : programKey === 'pullups'
+                        ? 'Tap any row to edit before creating your 30 Days / 4 Weeks Pull-ups programme.'
+                        : `Tap any row to adjust before creating your ${durationMonths}-month ${flow.shortTitle} programme.`}
                 </p>
               </div>
 
@@ -1241,7 +1274,9 @@ export const AssessmentModal: React.FC<AssessmentModalProps> = ({
                 </div>
               )}
 
-              {programKey !== 'pushups' && programKey !== 'pullups' && (
+              {programKey !== 'pushups' &&
+                programKey !== 'pullups' &&
+                programKey !== 'knee_support' && (
                 <div className="space-y-2">
                   <p className="text-sm font-semibold text-[var(--kc-ink)]">Training intensity</p>
                   <div
@@ -1281,7 +1316,14 @@ export const AssessmentModal: React.FC<AssessmentModalProps> = ({
               )}
 
               <div className="border-t border-b border-[var(--kc-border)] divide-y divide-[var(--kc-border)]">
-                {programKey === 'pushups' || programKey === 'pullups' ? (
+                {programKey === 'knee_support' ? (
+                  <div className="w-full py-3.5 flex items-baseline justify-between gap-3 text-left text-xs sm:text-sm">
+                    <span className="text-[var(--kc-ink-muted)] shrink-0">Schedule</span>
+                    <span className="font-semibold text-[var(--kc-ink)]">
+                      Weekly · Mon / Wed / Fri + Recovery days
+                    </span>
+                  </div>
+                ) : programKey === 'pushups' || programKey === 'pullups' ? (
                   <div className="w-full py-3.5 flex items-baseline justify-between gap-3 text-left text-xs sm:text-sm">
                     <span className="text-[var(--kc-ink-muted)] shrink-0">Programme duration</span>
                     <span className="font-semibold text-[var(--kc-ink)] tabular-nums">
@@ -1309,6 +1351,8 @@ export const AssessmentModal: React.FC<AssessmentModalProps> = ({
                 )}
 
                 {flow.summaryFields.map((sf) => {
+                  const fieldDef = fieldLookup.get(sf.id);
+                  if (fieldDef && !isAssessmentFieldVisible(fieldDef, answers)) return null;
                   const formatted = formatSummaryValue(sf.id, sf.suffix);
                   if (!formatted) return null;
                   return (

@@ -111,7 +111,7 @@ export function getReassessmentConfig(programKey: AssessmentProgramKey): Reasses
       return {
         programKey,
         goalId: 'knee_alignment',
-        title: 'Knee Support Check-in',
+        title: 'Knock Knees Check-in',
         metricLabel: 'Wall sit hold',
         inputLabel: 'Pain-free wall sit duration',
         unit: 'sec',

@@ -20,7 +20,10 @@ export type PropPresetKey =
   | 'towel_anchor'
   | 'band_rotate'
   | 'wall_back'
-  | 'align_guide';
+  | 'align_guide'
+  | 'towel_flat'
+  | 'mini_band_knees'
+  | 'step_box';
 
 export type HighlightGroup =
   | 'chest_arms'
@@ -501,8 +504,8 @@ export const EXERCISE_3D_REGISTRY: Record<string, Exercise3DSpec> = {
     focusTarget: [0, 0.28, 0],
     cameraDistance: 2.65,
     props: ['mat'],
-    cycleSeconds: 4.0,
-    cue: 'Feet flat · lift hips to straight line · pause 2s · lower slowly',
+    cycleSeconds: 4.8,
+    cue: 'Feet flat · lift hips · hold 2s squeeze · lower slowly',
     highlightGroup: 'legs_hips',
     ...SOURCE_META,
   },
@@ -661,8 +664,8 @@ export const EXERCISE_3D_REGISTRY: Record<string, Exercise3DSpec> = {
     focusTarget: [0.05, 0.28, 0.08],
     cameraDistance: 2.35,
     props: ['mat'],
-    cycleSeconds: 3.8,
-    cue: 'Hips stacked · heels touching · open top knee smoothly',
+    cycleSeconds: 4.8,
+    cue: 'Hips stacked · heels touching · open top knee · hold 2s',
     highlightGroup: 'legs_hips',
     ...SOURCE_META,
   },
@@ -755,6 +758,86 @@ export const EXERCISE_3D_REGISTRY: Record<string, Exercise3DSpec> = {
     cycleSeconds: 4.8,
     cue: 'Knees stacked together · arc top arm wide · rotate upper back',
     highlightGroup: 'spine_mobility',
+    ...SOURCE_META,
+  },
+
+  // ── 6. KNOCK KNEES (6 new + shared side-lying-clamshell & glute-bridge) ─
+  'butterfly-stretch': {
+    exerciseId: 'butterfly-stretch',
+    model3dId: 'kinetic_butterfly_stretch_v1',
+    cameraPreset: 'threeQuarter',
+    availableCameras: ['threeQuarter', 'front', 'overhead'],
+    focusTarget: [0, 0.34, 0.08],
+    cameraDistance: 2.35,
+    props: ['mat'],
+    cycleSeconds: 4.8,
+    cue: 'Tall spine · soles together · let knees gently relax down',
+    highlightGroup: 'legs_hips',
+    ...SOURCE_META,
+  },
+  'calf-ankle-mobility': {
+    exerciseId: 'calf-ankle-mobility',
+    model3dId: 'kinetic_calf_ankle_mobility_v1',
+    cameraPreset: 'side',
+    availableCameras: ['side', 'threeQuarter', 'front'],
+    focusTarget: [0, 0.62, 0.14],
+    cameraDistance: 2.7,
+    props: ['mat', 'wall'],
+    cycleSeconds: 4.2,
+    cue: 'Heel stays flat · glide front knee gently toward wall',
+    highlightGroup: 'foot_ankle',
+    ...SOURCE_META,
+  },
+  'towel-scrunches': {
+    exerciseId: 'towel-scrunches',
+    model3dId: 'kinetic_towel_scrunches_v1',
+    cameraPreset: 'footClose',
+    availableCameras: ['footClose', 'threeQuarter', 'side'],
+    focusTarget: [0, 0.08, 0.1],
+    cameraDistance: 0.96,
+    props: ['mat', 'towel_flat'],
+    cycleSeconds: 4.0,
+    cue: 'Heels planted · gently curl toes to draw towel · relax',
+    highlightGroup: 'foot_ankle',
+    ...SOURCE_META,
+  },
+  'side-lying-hip-abduction': {
+    exerciseId: 'side-lying-hip-abduction',
+    model3dId: 'kinetic_side_hip_abduction_v1',
+    cameraPreset: 'front',
+    availableCameras: ['front', 'threeQuarter', 'overhead'],
+    focusTarget: [0.06, 0.32, 0],
+    cameraDistance: 2.65,
+    props: ['mat'],
+    cycleSeconds: 4.2,
+    cue: 'Hips stacked · top leg straight · toes forward · slow lower',
+    highlightGroup: 'legs_hips',
+    ...SOURCE_META,
+  },
+  'wall-banded-squat': {
+    exerciseId: 'wall-banded-squat',
+    model3dId: 'kinetic_wall_banded_squat_v1',
+    cameraPreset: 'threeQuarter',
+    availableCameras: ['threeQuarter', 'front', 'side'],
+    focusTarget: [0, 0.72, -0.04],
+    cameraDistance: 2.85,
+    props: ['wall_back', 'mini_band_knees'],
+    cycleSeconds: 4.4,
+    cue: 'Back lightly on wall · press knees gently over middle toes',
+    highlightGroup: 'legs_hips',
+    ...SOURCE_META,
+  },
+  'lateral-step-downs': {
+    exerciseId: 'lateral-step-downs',
+    model3dId: 'kinetic_lateral_step_down_v1',
+    cameraPreset: 'front',
+    availableCameras: ['front', 'threeQuarter', 'side'],
+    focusTarget: [0.04, 0.78, 0],
+    cameraDistance: 3.1,
+    props: ['step_box'],
+    cycleSeconds: 4.6,
+    cue: 'Pelvis level · knee tracks over middle toes · soft heel tap',
+    highlightGroup: 'legs_hips',
     ...SOURCE_META,
   },
 };

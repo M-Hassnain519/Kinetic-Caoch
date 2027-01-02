@@ -53,6 +53,7 @@ import { buildLocalAdaptation, buildPullupWeekLocal, buildPushupWeekLocal } from
 import { ExerciseDemoPlayer } from '../components/ExerciseDemoPlayer';
 import { PushupWorkoutPlayer } from '../components/PushupWorkoutPlayer';
 import { PullupWorkoutPlayer } from '../components/PullupWorkoutPlayer';
+import { KnockKneesWorkoutPlayer } from '../components/KnockKneesWorkoutPlayer';
 import {
   computeWorkoutBestByMetric,
   computeWorkoutBestRepsOnly,
@@ -188,6 +189,9 @@ export const WorkoutScreen: React.FC<WorkoutScreenProps> = (props) => {
     props.plan.goalId === 'pullups' && !/full\s*body/i.test(props.plan.goalTitle);
   if (isPullupOnlyGoal) {
     return <PullupWorkoutPlayer {...props} />;
+  }
+  if (props.plan.goalId === 'knee_alignment') {
+    return <KnockKneesWorkoutPlayer {...props} />;
   }
   return <LegacyWorkoutScreen {...props} />;
 };

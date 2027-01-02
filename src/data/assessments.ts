@@ -52,6 +52,12 @@ export interface AssessmentFieldDef {
     values: string[];
     message: string;
   };
+  /** Optional conditional visibility based on another answer in the same flow */
+  showWhen?: {
+    fieldId: string;
+    values?: string[];
+    notValues?: string[];
+  };
 }
 
 export interface AssessmentStepDef {
@@ -291,256 +297,78 @@ export const GOAL_ASSESSMENT_FLOWS: Record<AssessmentProgramKey, GoalAssessmentF
     ],
   },
 
-  /* ───────────────────────── 3. KNEE SUPPORT ───────────────────────── */
+  /* ───────────────────────── 3. KNOCK KNEES (Short Weekly Setup) ───────────────────────── */
   knee_support: {
     programKey: 'knee_support',
     goalId: 'knee_alignment',
-    title: 'Knee Support Assessment',
-    shortTitle: 'Knee Support',
+    title: 'Knock Knees Setup',
+    shortTitle: 'Knock Knees',
+    fixedDurationMonths: 1,
     disclaimer:
-      'Builds lower-limb strength, hip control, and balance. This is not a medical diagnosis and does not promise structural alignment changes.',
+      'A repeatable weekly strengthening routine for outer hips, glutes, core, and foot arches — not a medical diagnosis or bone-alignment promise.',
     steps: [
       {
-        id: 'comfort_limits',
-        title: 'Everyday knee comfort',
+        id: 'knock_knees_setup',
+        title: 'Quick setup',
+        description:
+          'We organize all 8 approved exercises into a calm weekly routine with recovery days between sessions.',
         fields: [
-          {
-            id: 'dailyComfort',
-            type: 'select',
-            label: 'How do your knees feel day to day?',
-            required: true,
-            layout: 'grid2',
-            options: [
-              {
-                value: 'comfortable',
-                label: 'Comfortable',
-                sub: 'Walking & stairs feel fine',
-                visual: 'comfort_good',
-              },
-              {
-                value: 'fatigue_after_standing',
-                label: 'Mild fatigue',
-                sub: 'After long standing',
-                visual: 'comfort_mild',
-              },
-              {
-                value: 'stairs_or_squats',
-                label: 'Stairs or squats',
-                sub: 'Some discomfort',
-                visual: 'comfort_stairs',
-              },
-              {
-                value: 'sensitive',
-                label: 'Sensitive',
-                sub: 'Keep sessions gentle',
-                visual: 'comfort_sensitive',
-              },
-            ],
-          },
-          {
-            id: 'functionalLimitations',
-            type: 'multiselect',
-            label: 'Any movements that feel unsteady?',
-            helper: 'Select all that apply.',
-            required: true,
-            layout: 'list',
-            options: [
-              { value: 'stairs', label: 'Climbing or descending stairs' },
-              { value: 'squatting', label: 'Squatting or bending low' },
-              { value: 'single_leg', label: 'Single-leg balance or lunges' },
-              { value: 'long_walks', label: 'Long walks or standing' },
-              { value: 'none_major', label: 'None — general support only', exclusive: true },
-            ],
-          },
-        ],
-      },
-      {
-        id: 'safety_check',
-        title: 'Quick safety check',
-        fields: [
-          {
-            id: 'symptoms',
-            type: 'multiselect',
-            label: 'Do you notice any of these?',
-            helper: 'Select all that apply.',
-            required: true,
-            layout: 'list',
-            options: [
-              { value: 'mild_ache', label: 'Mild ache after activity' },
-              { value: 'stiffness', label: 'Morning or sitting stiffness' },
-              { value: 'clicking', label: 'Painless clicking' },
-              { value: 'sharp_or_swelling', label: 'Sharp pain, locking, or swelling' },
-              { value: 'no_symptoms', label: 'No pain or swelling', exclusive: true },
-            ],
-            advisoryWhen: {
-              values: ['sharp_or_swelling'],
-              message:
-                'Sharp pain, locking, or swelling should be checked by a doctor or physiotherapist before loaded knee training.',
-            },
-          },
-          {
-            id: 'clinicalEvaluation',
-            type: 'select',
-            label: 'Have you seen a clinician for this?',
-            required: true,
-            layout: 'list',
-            options: [
-              { value: 'not_needed', label: 'No persistent pain at present' },
-              { value: 'cleared', label: 'Yes — cleared for gentle exercise' },
-              { value: 'not_yet', label: 'Not yet — keep mild & supportive' },
-            ],
-          },
-        ],
-      },
-      {
-        id: 'activity_equipment',
-        title: 'Activity & equipment',
-        fields: [
-          {
-            id: 'activityHistory',
-            type: 'select',
-            label: 'Weekly lower-body activity',
-            required: true,
-            layout: 'grid2',
-            options: [
-              {
-                value: 'mostly_seated',
-                label: 'Mostly seated',
-                sub: 'Low daily movement',
-                visual: 'activity_seated',
-              },
-              {
-                value: 'light_walking',
-                label: 'Regular walks',
-                sub: 'Light errands',
-                visual: 'activity_walk',
-              },
-              {
-                value: 'recreational',
-                label: 'Occasional',
-                sub: 'Casual workouts',
-                visual: 'activity_moderate',
-              },
-              {
-                value: 'active',
-                label: 'Active',
-                sub: 'Regular sports',
-                visual: 'activity_active',
-              },
-            ],
-          },
-          {
-            id: 'equipment',
-            type: 'multiselect',
-            label: 'Available support gear',
-            helper: 'Select all that apply.',
-            required: true,
-            layout: 'grid2',
-            options: [
-              {
-                value: 'none',
-                label: 'Bodyweight & wall',
-                sub: 'No extra gear',
-                visual: 'equip_wall',
-                exclusive: true,
-              },
-              {
-                value: 'towel_or_mat',
-                label: 'Exercise mat',
-                sub: 'Floor comfort',
-                visual: 'equip_mat',
-              },
-              {
-                value: 'resistance_band',
-                label: 'Mini band',
-                sub: 'Hip activation',
-                visual: 'equip_band',
-              },
-              {
-                value: 'chair_or_bench',
-                label: 'Sturdy chair',
-                sub: 'Balance support',
-                visual: 'equip_chair',
-              },
-            ],
-          },
-        ],
-      },
-      {
-        id: 'schedule',
-        title: 'Schedule & duration',
-        fields: [
-          {
-            id: 'durationMonths',
-            type: 'duration',
-            label: 'Programme duration',
-            required: true,
-          },
-          {
-            id: 'daysPerWeek',
-            type: 'select',
-            label: 'Practice days per week',
-            required: true,
-            layout: 'grid2',
-            options: DAYS_PER_WEEK_OPTIONS,
-          },
           {
             id: 'minutesPerDay',
             type: 'select',
-            label: 'Time per session',
+            label: '1. Available session time',
+            helper: 'Adjusts set volume and rest using the same 8 exercises — no extra filler.',
             required: true,
             layout: 'grid3',
-            options: MINUTES_PER_DAY_OPTIONS.slice(0, 3),
-          },
-        ],
-      },
-      {
-        id: 'intensity_target',
-        title: 'Pace, target & notes',
-        fields: [
-          {
-            id: 'difficulty',
-            type: 'difficulty',
-            label: 'Training intensity',
-            helper: 'Keeps the same 6 support exercises while adjusting sets, holds, and rest.',
-            required: true,
-          },
-          {
-            id: 'targetPerformance',
-            type: 'text',
-            label: 'Your knee support goal',
-            required: true,
-            maxLength: 140,
-            placeholder: 'e.g., steadier control on stairs',
-            suggestions: [
-              'Steadier stairs & squats',
-              'Better hip & leg control',
-              'More confident balance',
+            options: [
+              { value: '15', label: '15 min', sub: 'Compact' },
+              { value: '25', label: '25 min', sub: 'Full routine' },
+              { value: '35', label: '35 min', sub: 'Unhurried' },
             ],
           },
           {
-            id: 'painOrLimitations',
-            type: 'text',
-            label: 'Past knee injuries or notes',
-            helper: 'Leave blank if none.',
-            required: false,
-            maxLength: 240,
-            placeholder: 'e.g., avoid deep kneeling',
+            id: 'hasKneePain',
+            type: 'select',
+            label: '2. Do you experience knee pain?',
+            required: true,
+            layout: 'list',
+            options: [
+              { value: 'no_pain', label: 'No knee pain', sub: 'Comfortable day to day' },
+              { value: 'mild_pain', label: 'Mild or occasional pain', sub: 'Keep range gentle' },
+              { value: 'frequent_pain', label: 'Frequent or sharp pain', sub: 'Prioritize comfort & care' },
+            ],
+            advisoryWhen: {
+              values: ['frequent_pain'],
+              message:
+                'Do not push through sharp or persistent pain. We recommend a professional assessment (doctor or physiotherapist) before increasing exercise load.',
+            },
+          },
+          {
+            id: 'kneePainLocation',
+            type: 'select',
+            label: '3. Where does the pain occur?',
+            helper: 'Used to keep your coaching cues gentle and safety-focused.',
+            required: true,
+            layout: 'grid2',
+            showWhen: {
+              fieldId: 'hasKneePain',
+              values: ['mild_pain', 'frequent_pain'],
+            },
+            options: [
+              { value: 'inner_knee', label: 'Inner knee' },
+              { value: 'outer_knee', label: 'Outer knee' },
+              { value: 'front_kneecap', label: 'Front / kneecap' },
+              { value: 'behind_knee', label: 'Behind the knee' },
+              { value: 'general', label: 'Unsure / general area' },
+            ],
           },
         ],
       },
     ],
     summaryFields: [
-      { id: 'dailyComfort', label: 'Daily comfort' },
-      { id: 'functionalLimitations', label: 'Unsteady movements' },
-      { id: 'symptoms', label: 'Symptoms' },
-      { id: 'clinicalEvaluation', label: 'Clinical check' },
-      { id: 'activityHistory', label: 'Activity level' },
-      { id: 'equipment', label: 'Equipment' },
-      { id: 'daysPerWeek', label: 'Days / week' },
-      { id: 'minutesPerDay', label: 'Session length', suffix: 'min' },
-      { id: 'targetPerformance', label: 'Target' },
-      { id: 'painOrLimitations', label: 'Notes' },
+      { id: 'minutesPerDay', label: 'Session time', suffix: 'min' },
+      { id: 'hasKneePain', label: 'Knee pain' },
+      { id: 'kneePainLocation', label: 'Pain location' },
     ],
   },
 
@@ -1435,6 +1263,7 @@ export function buildAssessmentAnswersPayload(
   for (const step of flow.steps) {
     for (const field of step.fields) {
       if (field.type === 'duration' || field.type === 'difficulty') continue;
+      if (!isAssessmentFieldVisible(field, rawAnswers)) continue;
       const val = rawAnswers[field.id];
       if (field.type === 'number') {
         const str = String(val ?? '').trim();
@@ -1461,5 +1290,22 @@ export function buildAssessmentAnswersPayload(
       payload.targetPerformance = `${Math.round(targetReps)} consecutive strict push-ups`;
     }
   }
+  // Knock Knees specific: repeatable weekly routine with non-consecutive sessions (Mon/Wed/Fri)
+  if (flow.programKey === 'knee_support') {
+    payload.durationMonths = 1;
+    payload.daysPerWeek = 3;
+  }
   return payload;
+}
+
+export function isAssessmentFieldVisible(
+  field: AssessmentFieldDef,
+  answers: Record<string, string | string[]>,
+): boolean {
+  if (!field.showWhen) return true;
+  const ref = answers[field.showWhen.fieldId];
+  const refStr = Array.isArray(ref) ? ref.join(',') : String(ref ?? '').trim();
+  if (field.showWhen.values && !field.showWhen.values.includes(refStr)) return false;
+  if (field.showWhen.notValues && field.showWhen.notValues.includes(refStr)) return false;
+  return true;
 }

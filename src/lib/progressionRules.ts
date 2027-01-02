@@ -171,6 +171,7 @@ export function computePlanProgression(
 
   const isPushupOnly =
     plan.goalId === 'pushups' && !/full\s*body/i.test(plan.goalTitle || '');
+  const isKnockKnees = plan.goalId === 'knee_alignment';
 
   const hasVerifiedPushupFullLog = (weekNumber: number, dayId: string): boolean => {
     if (!isPushupOnly || !_workouts || _workouts.length === 0) return false;
@@ -206,6 +207,26 @@ export function computePlanProgression(
     );
     const isEntryCompleted =
       Boolean(entry.day.completed) || hasVerifiedPushupFullLog(entry.weekNumber, entry.dayId);
+
+    if (isKnockKnees) {
+      // Repeatable weekly Knock Knees routine: no locked days or artificial barriers
+      const state: PlanDayState = {
+        key: entry.key,
+        weekNumber: entry.weekNumber,
+        dayId: entry.dayId,
+        programDay: entry.programDay,
+        dateIso: entry.dateIso,
+        status: rawHasDraft ? 'in_progress' : isEntryCompleted ? 'completed' : 'available',
+        isUnlocked: true,
+        isNextRequired: nextRequiredDay?.key === entry.key,
+        isMissed: false,
+        hasDraft: rawHasDraft,
+        lockReason: null,
+      };
+      dayStateByKey[entry.key] = state;
+      dayStateByDayId[entry.dayId] = state;
+      continue;
+    }
 
     if (isEntryCompleted) {
       // Completed Push-up days are immutable — never flip back to 'in_progress' from a stale draft
